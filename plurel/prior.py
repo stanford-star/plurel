@@ -15,6 +15,7 @@ from plurel.distributions import (
     Distribution,
     Exponential,
     Gamma,
+    Grid,
     Gumbel,
     Laplace,
     LogNormal,
@@ -83,6 +84,13 @@ ZERO_INFLATED = tuple(
     Mixture((Normal(0.0, 0.0), Exponential()), (share, 1.0 - share)) for share in (0.3, 0.7)
 )
 OUTLIERS = Mixture((Normal(), Normal(0.0, 8.0)), (0.97, 0.03))
+COARSE = (Grid(2), Grid(3), Grid(5, 0.5), Grid(8, 0.25))
+HIGH_CARDINALITY_SHARE = 0.1
+HIGH_CARDINALITY = LogIntegersRange(200, 2000)
+ZIPF_EXPONENT = Range(0.5, 1.5)
+SPARSE_TABLE_SHARE = 0.05
+SPARSE_COLUMN_SHARE = Range(0.5, 0.8)
+SPARSE_OBSERVED = LogRange(0.01, 0.1)
 QUADRATIC_MAX_INPUTS = 20
 FEEDBACK_MODES = ("identity", "index", "center", "function")
 DISTANCE_P = LogRange(0.5, 4.0)
@@ -286,15 +294,18 @@ class TablePrior:
             standardized projection.
         column_marginals: Marginal a numeric column is rank-mapped onto; None keeps the latent,
             a mixture with a point mass gives a zero-inflated column, one with a wide component
-            gives outliers.
+            gives outliers, and a `Grid` gives a coarse column of a few ordered levels.
         column_binned_share: Share of the numeric columns that are binned into categories instead;
             past 0 or 1 it puts mass on tables with no binned column or only binned ones.
-        column_bin_count: Categories of a binned column. Three times in four, the first binned
+        column_bin_count: Categories of a binned column; one in ten binned columns has 200 to
+            2,000 categories of Zipf-like shares instead. Three times in four, the first binned
             column of a node feeds its bin back: the node's children read each row's bin, as its
             index, a center along a drawn direction or a random function of that center, instead
             of the node.
         column_missing_rate: Missing rate of a column that has missingness.
-        column_missing_share: Share of the columns that have missingness.
+        column_missing_share: Share of the columns that have missingness. One table in twenty is
+            sparse instead, unless missingness is off: half to four fifths of its columns are observed in 1% to 10% of the
+            rows, the same rows for all of them as far as one shared indicator node decides.
         column_missing_structured_share: Share of those columns that are missing more often where
             an indicator node, reading a drawn node, is high, instead of at random.
         time_calendars: Calendar the time column is drawn from: business hours over flat
@@ -380,8 +391,9 @@ class TablePrior:
             NegativeBinomial(3.0, 0.4),
             *ZERO_INFLATED,
             OUTLIERS,
+            *COARSE,
         ),
-        (3.0, 1.0, 1.0, 1.0, 1.0, 1.0, 0.7, 0.7, 0.7, 0.7, 0.7, 1.0, 1.0, 0.5),
+        (3.0, 1.0, 1.0, 1.0, 1.0, 1.0, 0.7, 0.7, 0.7, 0.7, 0.7, 1.0, 1.0, 0.5, 0.4, 0.4, 0.4, 0.4),
     )
     column_binned_share: Range = Range(-0.4, 1.1)
     column_bin_count: Range = LogIntegersRange(2, 50)
@@ -435,6 +447,15 @@ class TablePrior:
         slots += self.slots(order[observed:], dims, categorical, rng)
         wide = [i for i in range(n) if not categorical[i] and dims[i] > 1]
         feedback: dict[str, str] = {}
+        allowed = self.column_missing_share.high > 0
+        sparse = (
+            SPARSE_COLUMN_SHARE.draw(rng) if allowed and rng.random() < SPARSE_TABLE_SHARE else 0.0
+        )
+        if sparse:
+            observed = SPARSE_OBSERVED.draw(rng)
+            nodes["mscore"] = self.indicator(dims, rng)
+            cut = QuantileEdge("mscore", (observed, 1.0 - observed), np.eye(2))
+            nodes["msparse"] = Node(cut, noise=None, onehot=True)
         read = {parent for node in nodes.values() for parent in node.parents}
         for c in range(self.column_count.draw(rng)):
             if c < len(slots):
@@ -443,8 +464,11 @@ class TablePrior:
                 i = int(rng.choice(wide))
             else:
                 break
-            missing, by = 0.0, None
-            if rng.random() < self.column_missing_share.draw(rng):
+            missing: float | str = 0.0
+            by = None
+            if sparse and rng.random() < sparse:
+                missing, by = "msparse", None
+            elif rng.random() < self.column_missing_share.draw(rng):
                 missing = self.column_missing_rate.draw(rng)
                 if rng.random() < self.column_missing_structured_share.draw(rng):
                     nodes[f"m{c}"] = self.indicator(dims, rng)
@@ -578,7 +602,7 @@ class TablePrior:
         i: int,
         dim: int,
         categorical: bool,
-        missing: float,
+        missing: float | str,
         by: str | None,
         gains: tuple[float, ...] | None,
         rng: np.random.Generator,
@@ -595,8 +619,14 @@ class TablePrior:
         else:
             node = Node(ReadEdge(f"n{i}"), noise=None)
         if rng.random() < self.column_binned_share.draw(rng):
-            k = self.column_bin_count.draw(rng)
-            probabilities = tuple(float(p) for p in rng.dirichlet(np.ones(k)))
+            if rng.random() < HIGH_CARDINALITY_SHARE:
+                k = HIGH_CARDINALITY.draw(rng)
+                zipf = np.arange(1, k + 1) ** -ZIPF_EXPONENT.draw(rng)
+                shares = rng.permutation(zipf / zipf.sum())
+            else:
+                k = self.column_bin_count.draw(rng)
+                shares = rng.dirichlet(np.ones(k))
+            probabilities = tuple(float(p) for p in shares)
             categories = tuple(f"c{j}" for j in range(k))
             return Column(
                 node,

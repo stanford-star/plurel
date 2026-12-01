@@ -231,11 +231,21 @@ def baselines(task: str, y_train: pd.Series, y_test: pd.Series, groups) -> dict:
     return out
 
 
+def ordinal(x: pd.DataFrame) -> pd.DataFrame:
+    """Categoricals of more levels than histogram gradient boosting takes, as ordinal codes."""
+    wide = [
+        c
+        for c in x
+        if isinstance(x[c].dtype, pd.CategoricalDtype) and len(x[c].cat.categories) > 255
+    ]
+    return x.assign(**{c: x[c].cat.codes.where(x[c].notna()).astype(float) for c in wide})
+
+
 def fit(
     item: dict, y_train: pd.Series, only: list[str] | None = None, rounds: int = ROUNDS
 ) -> dict[str, np.ndarray]:
     train = item["train"]
-    x = item["x"] if only is None else item["x"][only]
+    x = ordinal(item["x"] if only is None else item["x"][only])
     cast = str if item["task"] == "classification" else float
     models = learners(item["task"], rounds)
     if only is not None:

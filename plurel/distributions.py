@@ -108,6 +108,23 @@ class Poisson:
 
 
 @dataclass(frozen=True)
+class Grid:
+    """Evenly spaced levels, `step` apart and centered on zero, each equally likely."""
+
+    levels: int = 2
+    step: float = 1.0
+
+    def __post_init__(self) -> None:
+        if not isinstance(self.levels, int) or isinstance(self.levels, bool):
+            raise ValueError("levels must be an integer")
+        if self.levels < 2 or not 0.0 < self.step < np.inf:
+            raise ValueError("at least two levels and a positive step")
+
+    def sample(self, n: int, rng: np.random.Generator) -> np.ndarray:
+        return (rng.integers(self.levels, size=n) - (self.levels - 1) / 2.0) * self.step
+
+
+@dataclass(frozen=True)
 class Gumbel:
     loc: float = 0.0
     scale: float = 1.0

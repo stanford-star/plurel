@@ -10,6 +10,7 @@ from plurel.distributions import (
     Correlated,
     Exponential,
     Gamma,
+    Grid,
     Laplace,
     LogNormal,
     Mixture,
@@ -115,6 +116,8 @@ def test_table_prior_realizes_valid_diverse_tables():
                 column.kind != "key"
                 and isinstance(column.marginal, Mixture)
                 and column.marginal.components[0] == Normal(0.0, 0.0)
+                and column.missing != "msparse"
+                and column.missing < 0.5
             ):
                 assert (frame[name].dropna() == 0.0).mean() > 0.1
         if time:
@@ -235,9 +238,11 @@ def test_table_prior_columns_past_the_slots_are_projections():
 
 def test_table_prior_columns_are_never_constant():
     for seed in range(120):
-        frame = TablePrior().realize(seed).sample(500, seed=seed)
+        scm = TablePrior().realize(seed)
+        frame = scm.sample(500, seed=seed)
         for name in frame:
-            assert frame[name].nunique() > 1, (seed, name)
+            if scm.columns[name].missing != "msparse":
+                assert frame[name].nunique() > 1, (seed, name)
 
 
 def test_table_prior_caps_concat_widths():
@@ -479,3 +484,30 @@ def test_binned_columns_feed_their_bins_back_to_the_children():
             assert not any(moved in other.parents for n, other in scm.nodes.items() if n[0] in "nm")
             seen += 1
     assert seen > 40
+
+
+def test_sparse_tables_coarse_and_high_cardinality_columns_appear():
+    sparse, sparse_columns, coarse, wide = 0, 0, 0, 0
+    for seed in range(200):
+        scm = TablePrior().realize(seed)
+        sparse += "msparse" in scm.nodes
+        for name, column in scm.columns.items():
+            if column.kind == "key" or name == "time":
+                continue
+            coarse += isinstance(column.marginal, Grid)
+            wide += column.categories is not None and len(column.categories) >= 200
+            if column.missing == "msparse":
+                sparse_columns += 1
+    assert sparse >= 3 and sparse_columns >= 6 and coarse > 50 and wide > 20
+    seed = next(s for s in range(200) if "msparse" in TablePrior().realize(s).nodes)
+    scm = TablePrior().realize(seed)
+    observed = scm.sample(2000, seed=0)[
+        [name for name, column in scm.columns.items() if column.missing == "msparse"]
+    ].notna()
+    assert observed.mean().max() <= 0.1 and (observed.eq(observed.iloc[:, 0], axis=0)).all().all()
+    frame = TablePrior(column_marginals=Choices((Grid(3),))).realize(0).sample(300, seed=0)
+    numeric = frame.select_dtypes("number").drop(columns="id")
+    assert (numeric.nunique() <= 3).all()
+    for bad in ({"levels": 2.5}, {"levels": 1}, {"step": 0.0}):
+        with pytest.raises(ValueError):
+            Grid(**bad)

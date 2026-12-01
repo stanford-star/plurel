@@ -9,6 +9,11 @@ here.
 
 PluRel v2 is under active development toward a v2-alpha release.
 
+- **Moves draws** of `TablePrior` and `SchemaPrior`: column transforms from NVIDIA Kumo Tabular's
+  prior, as plurel column options. `column_marginals` gains coarse `Grid` marginals of 2 to 8
+  evenly spaced levels; one binned column in ten has 200 to 2,000 categories of Zipf-like shares;
+  and one table in twenty is sparse, with half to four fifths of its columns observed in the same
+  1% to 10% of the rows, those where one drawn indicator node is lowest. New distribution: `Grid(levels, step)`.
 - **Moves draws** of `TablePrior` and `SchemaPrior`: binned columns feed their bins back, as NVIDIA
   Kumo Tabular's converters do. Three times in four, the first binned column of a node with
   children moves its source into a hidden node, and a `QuantileEdge` on that node gives the
