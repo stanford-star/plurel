@@ -404,9 +404,15 @@ def test_schema_prior_realizes_databases_that_influence_each_other_both_ways():
             if isinstance(fk.link, AffinityLink):
                 seen.add("affinity")
                 for side, node in ((table, fk.link.child), (fk.parent, fk.link.parent)):
-                    (anchor,) = schema.tables[side].nodes[node].parents
-                    assert not schema.tables[side].nodes[anchor].parents
-                    assert not {(side, node), (side, anchor)} & set(schema.crossings)
+                    anchor, *clock = schema.tables[side].nodes[node].parents
+                    assert clock == (["clock"] if schema.tables[side].time_column else [])
+                    for source in (anchor, *clock):
+                        assert not schema.tables[side].nodes[source].parents
+                        assert (side, source) not in schema.crossings
+                    assert (side, node) not in schema.crossings
+                    if clock:
+                        seen.add("timed affinity")
+                        assert isinstance(schema.tables[side].nodes["clock"].noise, TimeSeries)
         for (table, name), edges in schema.crossings.items():
             scm = schema.tables[table]
             assert name[0] in "nm" and name[1:].isdigit()
@@ -439,6 +445,7 @@ def test_schema_prior_realizes_databases_that_influence_each_other_both_ways():
         "duplicate",
         "wide aggregate",
         "affinity",
+        "timed affinity",
     }
 
 
