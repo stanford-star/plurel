@@ -5,8 +5,10 @@ import pytest
 from plurel.distributions import (
     Affine,
     AutoRegressive,
+    Ball,
     Beta,
     Calendar,
+    Correlated,
     Cycle,
     Distribution,
     Exponential,
@@ -24,6 +26,7 @@ from plurel.distributions import (
     Trend,
     Uniform,
 )
+from plurel.graph import Node
 
 START = pd.Timestamp("2020-01-01")
 END = pd.Timestamp("2021-01-01")
@@ -116,3 +119,26 @@ def test_calendar_is_sorted_within_range_and_honors_zero_weights():
     weekend = Calendar(pd.Timestamp("2024-06-08"), pd.Timestamp("2024-06-09 12:00"), weekday, hour)
     with pytest.raises(ValueError, match="no weight"):
         weekend.sample(5, np.random.default_rng(0))
+
+
+def test_joint_roots_draw_a_node_at_once():
+    rng = np.random.default_rng(0)
+    points = Ball().sample_rows(20000, 3, rng)
+    assert points.shape == (20000, 3) and (np.linalg.norm(points, axis=1) <= 1.0).all()
+    assert abs((np.linalg.norm(points, axis=1) < 0.5).mean() - 0.125) < 0.01
+    mixing = np.array([[1.0, 0.0], [2.0, 1.0]])
+    draws = Correlated(Normal(), mixing).sample_rows(20000, 2, rng)
+    np.testing.assert_allclose(np.cov(draws.T), mixing @ mixing.T, atol=0.1)
+    with pytest.raises(ValueError, match="dimensions"):
+        Correlated(Normal(), mixing).sample_rows(5, 3, rng)
+    node = Node(dim=2, noise=Correlated(Normal(), mixing), gains=(1.0, 0.5), scale=4.0)
+    noise = node.sample_noise(1000, np.random.default_rng(1))
+    np.testing.assert_allclose(node.evaluate({}, noise), 4.0 * noise * np.array([1.0, 0.5]))
+    for bad in (
+        lambda: Node(dim=2, gains=(1.0,)),
+        lambda: Node(dim=1, scale=0.0),
+        lambda: Correlated(Normal(), [[1.0]]),
+        lambda: Correlated(Normal(), np.array([[np.nan]])),
+    ):
+        with pytest.raises(ValueError):
+            bad()

@@ -8,8 +8,11 @@ from plurel.declare import ForeignKey, PrimaryKey
 from plurel.distributions import (
     Affine,
     AutoRegressive,
+    Ball,
     Beta,
+    Correlated,
     Cycle,
+    Distribution,
     Exponential,
     Gamma,
     Gumbel,
@@ -85,6 +88,7 @@ CLUSTER_Q = Range(1.0, 2.0)
 GP_FEATURES = 256
 GP_SHAPE = LogRange(2.0, 20.0)
 GP_SCALE = LogRange(0.5, 10.0)
+NODE_SCALE = LogRange(0.1, 10.0)
 
 
 def _linear(prior, parent: str, d_in: int, d_out: int, rng: np.random.Generator) -> Edge:
@@ -263,8 +267,8 @@ class TablePrior:
         fourier_frequency_count: Random Fourier features in a Fourier edge.
         column_count: Observed columns besides the key. Each takes its own slot of the nodes while
             slots are left, then a drawn numeric node at least two wide. A numeric column of a node
-            that wide reads a random projection of the whole node plus noise, so its columns are
-            correlated and none copies another.
+            that wide reads a random projection of the whole node, its gains undone, plus noise,
+            so its columns are correlated and none copies another.
         column_noise_std: Standard deviation of the noise of a projected column, relative to its
             standardized projection.
         column_marginals: Marginal a numeric column is rank-mapped onto; None keeps the latent,
@@ -427,7 +431,8 @@ class TablePrior:
                 if rng.random() < self.column_missing_structured_share.draw(rng):
                     nodes[f"m{c}"] = self.indicator(dims, rng)
                     by = f"m{c}"
-            columns[f"col{c}"] = self.column(i, dims[i], categorical[i], missing, by, rng)
+            gains = nodes[f"n{i}"].gains
+            columns[f"col{c}"] = self.column(i, dims[i], categorical[i], missing, by, gains, rng)
         if time:
             columns["time"] = Column(Node(noise=self.time_calendars.draw(rng)), "timestamp")
         return Table({**nodes, **columns}, time_column="time" if time else None)
@@ -449,12 +454,31 @@ class TablePrior:
             return Node(edges, bias=bias, onehot=True, noise=noise, normal_scores=True)
         if not sources:
             series = time and rng.random() < self.root_series_share.draw(rng)
-            noise = self.series(rng) if series else self.root_noise.draw(rng)
-            return Node(dim=dims[i], noise=noise, standardize=True)
+            noise = self.series(rng) if series else self.root(dims[i], rng)
+            return Node(dim=dims[i], noise=noise, standardize=True, **self.reach(dims[i], rng))
         widths = [dims[p] if op == "concat" else dims[i] for p in sources]
         edges = tuple(self.edge(f"n{p}", dims[p], w, False, rng) for p, w in zip(sources, widths))
         noise = Affine(self.node_noise_shapes.draw(rng), scale=self.node_noise_std.draw(rng))
-        return Node(edges, op, noise=noise, standardize=True)
+        return Node(edges, op, noise=noise, standardize=True, **self.reach(dims[i], rng))
+
+    def root(self, dim: int, rng: np.random.Generator) -> Distribution:
+        """Exogenous noise of a source node: a drawn root distribution, or for a node at least two
+        wide, one time in four a ball and one in four normal or uniform draws mixed across
+        dimensions."""
+        base, pick = self.root_noise.draw(rng), rng.random()
+        if dim < 2 or pick < 0.5:
+            return base
+        if pick < 0.75:
+            return Ball()
+        light = Normal() if rng.random() < 0.5 else Uniform(-1.0, 1.0)
+        return Correlated(light, rng.normal(size=(dim, dim)) * power_law((dim,), rng))
+
+    def reach(self, dim: int, rng: np.random.Generator) -> dict:
+        """Power-law gains per dimension at unit total energy, and a scale, for a numeric node."""
+        return {
+            "gains": tuple(power_law((dim,), rng) / np.sqrt(dim)),
+            "scale": NODE_SCALE.draw(rng),
+        }
 
     def edge(
         self,
@@ -506,6 +530,7 @@ class TablePrior:
         categorical: bool,
         missing: float,
         by: str | None,
+        gains: tuple[float, ...] | None,
         rng: np.random.Generator,
     ) -> Column:
         blanks = {"missing": missing, "missing_by": None if by is None else (by, "high")}
@@ -515,9 +540,8 @@ class TablePrior:
             return Column(whole, "categorical", categories=categories, **blanks)
         if dim > 1:
             noise = Affine(self.node_noise_shapes.draw(rng), scale=self.column_noise_std.draw(rng))
-            node = Node(
-                MatrixEdge(f"n{i}", rng.normal(size=(dim, 1))), noise=noise, standardize=True
-            )
+            mix = rng.normal(size=(dim, 1)) / np.asarray(gains or (1.0,) * dim)[:, None]
+            node = Node(MatrixEdge(f"n{i}", mix), noise=noise, standardize=True)
         else:
             node = Node(ReadEdge(f"n{i}"), noise=None)
         if rng.random() < self.column_binned_share.draw(rng):
