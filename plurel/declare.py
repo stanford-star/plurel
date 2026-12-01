@@ -27,6 +27,7 @@ from plurel.distributions import (
     shape,
 )
 from plurel.graph import (
+    ROWWISE,
     TRANSFORMS,
     Edge,
     Foreign,
@@ -201,8 +202,9 @@ def _levels(tail: str | Foreign | Summary, effects: Mapping[object, float]) -> E
 
 
 def _checked(transform: Function) -> Function:
-    if isinstance(transform, str) and transform not in TRANSFORMS:
-        raise ValueError(f"transform must be a function or one of {tuple(TRANSFORMS)}")
+    if isinstance(transform, str) and (transform not in TRANSFORMS or transform in ROWWISE):
+        names = tuple(name for name in TRANSFORMS if name not in ROWWISE)
+        raise ValueError(f"transform must be a function or one of {names}")
     return transform
 
 

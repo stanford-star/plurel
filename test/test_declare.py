@@ -118,6 +118,7 @@ def test_clip_round_and_missing_apply_to_the_column():
         ({"x": "y"}, "a key, a column"),
         ({"x": Numeric(noise=0.1)}, "has none"),
         ({"y": Hidden(), "x": Numeric(causes={"y": (1.0, "nope")})}, "transform must be"),
+        ({"y": Hidden(), "x": Numeric(causes={"y": (1.0, "rank")})}, "transform must be"),
         ({"x": Numeric({"a": 1.0})}, "must be a distribution"),
         ({"x": Numeric(clip=(float("nan"), 1.0))}, "clip"),
         ({"x": Numeric(round=float("nan"))}, "round"),

@@ -23,8 +23,18 @@ TRANSFORMS: dict[str, Callable[[np.ndarray], np.ndarray]] = {
     "abs": lambda x: np.abs(x) - 0.8,
     "sin": np.sin,
     "log": lambda x: np.sign(x) * np.log1p(np.abs(x)),
+    "bump": lambda x: np.exp(-(x**2)) - 0.6,
+    "unit": lambda x: ((x >= 0.0) & (x <= 1.0)) - 0.35,
+    "sign": np.sign,
+    "round": lambda x: np.round(3.0 * x) / 3.0,
+    "modulo": lambda x: (3.0 * x) % 1.0 - 0.5,
+    "logabs": lambda x: np.log(np.maximum(np.abs(x), 1e-6)) + 0.6,
+    "softmax": lambda x: _softmax(x) - 1.0 / x.shape[-1],
+    "argmax": lambda x: np.eye(x.shape[-1])[x.argmax(-1)] - 1.0 / x.shape[-1],
+    "rank": lambda x: 2.0 * x.argsort(-1).argsort(-1) / max(x.shape[-1] - 1, 1) - 1.0,
 }
 TRANSFORM_NAMES = tuple(TRANSFORMS)
+ROWWISE = ("softmax", "argmax", "rank")
 
 QUADRATIC_CHUNK = 65536  # rows a quadratic edge expands at once: its product is features^2 wide
 COMPOUND_SPAN = 2.5  # the compounding sum is clipped here, so the product stays within decades
@@ -41,6 +51,27 @@ REDUCTIONS: dict[str, Callable[[list[np.ndarray]], np.ndarray]] = {
         np.clip(reduce(np.add, terms), -COMPOUND_SPAN, COMPOUND_SPAN)
     ),
 }
+
+
+def _softmax(x: np.ndarray) -> np.ndarray:
+    shifted = np.exp(x - x.max(-1, keepdims=True))
+    return shifted / shifted.sum(-1, keepdims=True)
+
+
+@dataclass(frozen=True)
+class Power:
+    """sign(x)|x|^exponent, or relu(x)^exponent unsigned, on x clipped to 3 and scaled to [-1, 1]."""
+
+    exponent: float
+    signed: bool = True
+
+    def __post_init__(self) -> None:
+        if not 0.0 < self.exponent < np.inf:
+            raise ValueError("exponent must be positive and finite")
+
+    def __call__(self, x: np.ndarray) -> np.ndarray:
+        clipped = np.clip(x, -3.0 if self.signed else 0.0, 3.0)
+        return np.sign(clipped) * (np.abs(clipped) / 3.0) ** self.exponent
 
 
 def apply_transform(transform: Function, x: np.ndarray) -> np.ndarray:
