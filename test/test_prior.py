@@ -544,3 +544,19 @@ def test_grouped_tables_shift_nodes_by_the_group_their_column_records():
             assert (levels == codes).all()
         assert frame["group"].nunique() > 1
     assert 5 < grouped < 30
+
+
+def test_event_tables_drift_along_a_clock_of_their_rows():
+    drifting = 0
+    for seed in range(40):
+        scm = TablePrior().realize(seed, time=True)
+        if "clock" not in scm.nodes:
+            continue
+        drifting += 1
+        frame, latents = scm.sample_with_latents(400, seed=seed)
+        assert (np.diff(latents["clock"][:, 0]) > 0).all() and frame["time"].is_monotonic_increasing
+        assert any("clock" in node.parents for name, node in scm.nodes.items() if name[0] == "n")
+    assert 8 < drifting < 32
+    static = TablePrior(root_series_share=Range(0.0, 0.0))
+    assert not any("clock" in static.realize(seed, time=True).nodes for seed in range(20))
+    assert not any("clock" in TablePrior().realize(seed).nodes for seed in range(20))
