@@ -9,6 +9,13 @@ here.
 
 PluRel v2 is under active development toward a v2-alpha release.
 
+- **Moves draws** of `TablePrior` and `SchemaPrior`: binned columns feed their bins back, as NVIDIA
+  Kumo Tabular's converters do. Three times in four, the first binned column of a node with
+  children moves its source into a hidden node, and a `QuantileEdge` on that node gives the
+  children each row's bin, coded exactly as the column codes it, as its index, a center along a
+  drawn direction, or a random function of that center, instead of the node itself.
+  `SchemaPrior` wires keys only into drawn nodes and missingness indicators, so those hidden
+  helpers keep coding the column.
 - **Moves draws** of `TablePrior` and `SchemaPrior`: how nodes pass values on, from NVIDIA Kumo
   Tabular's prior. Each numeric node multiplies its value by power-law `gains` per dimension at
   unit total energy and by a `scale` from 0.1 to 10, so its dimensions reach its children unevenly.

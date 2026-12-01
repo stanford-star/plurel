@@ -41,10 +41,12 @@ from plurel.graph import (
     Node,
     ProductEdge,
     QuadraticEdge,
+    QuantileEdge,
     ReadEdge,
     SoftClusterEdge,
     Summary,
     TreeEdge,
+    apply_transform,
 )
 from plurel.layouts import (
     BarabasiAlbert,
@@ -82,6 +84,7 @@ ZERO_INFLATED = tuple(
 )
 OUTLIERS = Mixture((Normal(), Normal(0.0, 8.0)), (0.97, 0.03))
 QUADRATIC_MAX_INPUTS = 20
+FEEDBACK_MODES = ("identity", "index", "center", "function")
 DISTANCE_P = LogRange(0.5, 4.0)
 DISCRETE_CENTERS = LogIntegersRange(2, 255)
 CLUSTER_Q = Range(1.0, 2.0)
@@ -208,6 +211,16 @@ FITS = {
 }
 
 
+def _reparent(edge: Edge, moved: dict[str, str]) -> Edge:
+    """`edge` reading the new parent of a moved node, inner edges of a product too."""
+    if edge.parent not in moved:
+        return edge
+    if isinstance(edge, ProductEdge):
+        first, second = _reparent(edge.first, moved), _reparent(edge.second, moved)
+        return replace(edge, parent=moved[edge.parent], first=first, second=second)
+    return replace(edge, parent=moved[edge.parent])
+
+
 def _warped[P](prior: P, rng: np.random.Generator) -> P:
     """A copy of the prior with every range, choice and nested prior warped."""
     knobs = {
@@ -276,7 +289,10 @@ class TablePrior:
             gives outliers.
         column_binned_share: Share of the numeric columns that are binned into categories instead;
             past 0 or 1 it puts mass on tables with no binned column or only binned ones.
-        column_bin_count: Categories of a binned column.
+        column_bin_count: Categories of a binned column. Three times in four, the first binned
+            column of a node feeds its bin back: the node's children read each row's bin, as its
+            index, a center along a drawn direction or a random function of that center, instead
+            of the node.
         column_missing_rate: Missing rate of a column that has missingness.
         column_missing_share: Share of the columns that have missingness.
         column_missing_structured_share: Share of those columns that are missing more often where
@@ -418,6 +434,8 @@ class TablePrior:
         slots = self.slots(order[:observed], dims, categorical, rng)
         slots += self.slots(order[observed:], dims, categorical, rng)
         wide = [i for i in range(n) if not categorical[i] and dims[i] > 1]
+        feedback: dict[str, str] = {}
+        read = {parent for node in nodes.values() for parent in node.parents}
         for c in range(self.column_count.draw(rng)):
             if c < len(slots):
                 i = slots[c]
@@ -432,7 +450,18 @@ class TablePrior:
                     nodes[f"m{c}"] = self.indicator(dims, rng)
                     by = f"m{c}"
             gains = nodes[f"n{i}"].gains
-            columns[f"col{c}"] = self.column(i, dims[i], categorical[i], missing, by, gains, rng)
+            column = self.column(i, dims[i], categorical[i], missing, by, gains, rng)
+            mode = str(rng.choice(FEEDBACK_MODES))
+            fed = f"n{i}" in feedback or f"n{i}" not in read
+            if column.probabilities is not None and not fed and mode != "identity":
+                nodes[f"s{c}"] = column.node
+                column = replace(column, node=Node(ReadEdge(f"s{c}"), noise=None))
+                nodes[f"f{c}"] = self.feedback(f"s{c}", column.probabilities, dims[i], mode, rng)
+                feedback[f"n{i}"] = f"f{c}"
+            columns[f"col{c}"] = column
+        for name, node in nodes.items():
+            if name[0] in "nm" and any(edge.parent in feedback for edge in node.edges):
+                nodes[name] = replace(node, edges=tuple(_reparent(e, feedback) for e in node.edges))
         if time:
             columns["time"] = Column(Node(noise=self.time_calendars.draw(rng)), "timestamp")
         return Table({**nodes, **columns}, time_column="time" if time else None)
@@ -460,6 +489,27 @@ class TablePrior:
         edges = tuple(self.edge(f"n{p}", dims[p], w, False, rng) for p, w in zip(sources, widths))
         noise = Affine(self.node_noise_shapes.draw(rng), scale=self.node_noise_std.draw(rng))
         return Node(edges, op, noise=noise, standardize=True, **self.reach(dims[i], rng))
+
+    def feedback(
+        self,
+        source: str,
+        probabilities: tuple[float, ...],
+        dim: int,
+        mode: str,
+        rng: np.random.Generator,
+    ) -> Node:
+        """What a binned column's node feeds its children instead of itself: each row's bin as its
+        index, a center along a drawn direction, or a random function of that center."""
+        index = np.arange(len(probabilities)) - (len(probabilities) - 1) / 2.0
+        index /= index.std()
+        if mode == "index":
+            values = np.tile(index[:, None], (1, dim))
+        else:
+            values = index[:, None] * rng.normal(size=(1, dim))
+            if mode == "function":
+                mixed = values @ weights(str(rng.choice(tuple(SAMPLERS))), dim, dim, rng)
+                values = apply_transform(activation(rng, dim), mixed)
+        return Node(QuantileEdge(source, probabilities, values), noise=None)
 
     def root(self, dim: int, rng: np.random.Generator) -> Distribution:
         """Exogenous noise of a source node: a drawn root distribution, or for a node at least two
@@ -558,6 +608,11 @@ class TablePrior:
         return Column(node, marginal=self.column_marginals.draw(rng), **blanks)
 
 
+def _readers(scm: Table) -> list[str]:
+    """The hidden nodes that may read across keys: the drawn nodes and missingness indicators."""
+    return [n for n in scm.hidden if n[0] in "nm" and n[1:].isdigit()]
+
+
 def _wire(
     scm: Table,
     prior: TablePrior,
@@ -567,9 +622,9 @@ def _wire(
     rng: np.random.Generator,
     readers: list[str] | None = None,
 ) -> list[str]:
-    """Give the tails of `count` drawn sources to a drawn share of the readers, every hidden node
-    of the table unless given, as crossing edges built by the table's prior; returns the readers."""
-    readers = list(scm.hidden) if readers is None else readers
+    """Give the tails of `count` drawn sources to a drawn share of the readers, all of the table's
+    unless given, as crossing edges built by the table's prior; returns the readers."""
+    readers = _readers(scm) if readers is None else readers
     count = min(count, len(tails))
     if not count or not readers:
         return []
@@ -716,7 +771,7 @@ class SchemaPrior:
             plain = [n for n in parent.hidden if n not in tainted[fk.parent]]
             tails = {n: (Foreign(column, n), parent.nodes[n].dim) for n in plain}
             count = self.gather_count.draw(rng)
-            _wire(child, priors[name], crossings[name], tails, count, rng, list(child.hidden))
+            _wire(child, priors[name], crossings[name], tails, count, rng)
         for name in names:
             if name in static and rng.random() < self.self_reference_share.draw(rng):
                 link = TreeLink(self.self_reference_root_share.draw(rng))
@@ -726,7 +781,7 @@ class SchemaPrior:
                     n for n in scm.hidden if not scm.nodes[n].parents and n not in tainted[name]
                 ]
                 tails = {n: (Foreign("parent_id", n), scm.nodes[n].dim) for n in roots}
-                readers = [n for n in scm.hidden if scm.nodes[n].parents]
+                readers = [n for n in _readers(scm) if scm.nodes[n].parents]
                 count = self.gather_count.draw(rng)
                 _wire(scm, priors[name], crossings[name], tails, count, rng, readers)
         return Schema(
