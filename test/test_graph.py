@@ -20,6 +20,7 @@ from plurel.graph import (
     apply_transform,
     bin_levels,
     level_edges,
+    normal_scores,
     standardize,
 )
 
@@ -249,3 +250,19 @@ def test_transforms_stay_finite_on_wide_inputs():
     for name in TRANSFORM_NAMES:
         y = apply_transform(name, x)
         assert y.shape == x.shape and np.isfinite(y).all() and len(np.unique(y)) > 1
+
+
+def test_normal_scores_split_classes_that_outliers_would_pin():
+    x = np.zeros((1000, 2))
+    x[:3] = 50.0
+    x[:, 1] = -x[:, 0]
+    scores = normal_scores(x + np.random.default_rng(0).normal(0.0, 1e-3, x.shape))
+    assert abs(scores.mean()) < 1e-9 and abs(scores.std() - 1.0) < 0.02
+    assert (normal_scores(np.full((5, 2), 3.0)) == 0.0).all()
+    node = Node((LinearEdge("x", 1.0, dim=2),), onehot=True, noise=None, normal_scores=True)
+    classes = node.evaluate(
+        {"x": x + np.random.default_rng(1).normal(0.0, 1e-3, x.shape)}, np.zeros((1000, 2))
+    )
+    assert 0.3 < classes[:, 0].mean() < 0.7
+    with pytest.raises(ValueError, match="not both"):
+        Node(dim=2, standardize=True, normal_scores=True)
