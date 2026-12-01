@@ -9,6 +9,11 @@ here.
 
 PluRel v2 is under active development toward a v2-alpha release.
 
+- **Moves draws** of `TablePrior` and `SchemaPrior`: grouped tables. One table in four gets a group
+  root `g` and a `group` column recording 5 to 500 groups of Zipf-like sizes; a fifth to four
+  fifths of its summing nodes are shifted by a random effect per group and dimension (a
+  `QuantileEdge` on `g`, coded exactly as the column codes it), so rows of a group share effects
+  that a model meets only partly in another group.
 - **Moves draws** of `TablePrior` and `SchemaPrior`: column transforms from NVIDIA Kumo Tabular's
   prior, as plurel column options. `column_marginals` gains coarse `Grid` marginals of 2 to 8
   evenly spaced levels; one binned column in ten has 200 to 2,000 categories of Zipf-like shares;

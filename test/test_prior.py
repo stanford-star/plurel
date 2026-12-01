@@ -38,6 +38,8 @@ from plurel.graph import (
     SoftClusterEdge,
     Summary,
     TreeEdge,
+    bin_levels,
+    level_edges,
 )
 from plurel.io import create_database
 from plurel.links import TreeLink
@@ -176,7 +178,11 @@ def test_table_prior_knobs_are_respected():
     seasonal = TablePrior(root_series_share=Range(1.0, 1.0), node_categorical_share=never)
     for seed in range(5):
         scm = seasonal.realize(seed, time=True)
-        roots = [m for n, m in scm.nodes.items() if not m.parents and not m.onehot and n != "time"]
+        roots = [
+            m
+            for n, m in scm.nodes.items()
+            if not m.parents and not m.onehot and n not in ("time", "g")
+        ]
         assert roots and all(isinstance(m.noise, TimeSeries) for m in roots)
         assert not any(
             isinstance(m.noise, TimeSeries) for m in seasonal.realize(seed).nodes.values()
@@ -229,7 +235,9 @@ def test_table_prior_columns_past_the_slots_are_projections():
     )
     for seed in range(5):
         scm = prior.realize(seed)
-        edges = [column.node.edges[0] for column in scm.columns.values() if column.kind != "key"]
+        edges = [
+            c.node.edges[0] for n, c in scm.columns.items() if c.kind != "key" and n != "group"
+        ]
         assert len(edges) == 10 and sum(isinstance(edge, ReadEdge) for edge in edges) <= 4
         scm.sample(50, seed=seed)
     narrow = replace(prior, node_width=IntegersRange(1, 1)).realize(0)
@@ -269,7 +277,7 @@ def test_structured_missingness_follows_its_indicator_node_at_its_rate():
         scm = prior.realize(seed)
         frame, latents = scm.sample_with_latents(4000, seed=seed)
         for name, column in scm.columns.items():
-            if column.kind == "key":
+            if column.kind == "key" or name == "group":
                 continue
             by, side = column.missing_by
             indicator = scm.nodes[by]
@@ -511,3 +519,28 @@ def test_sparse_tables_coarse_and_high_cardinality_columns_appear():
     for bad in ({"levels": 2.5}, {"levels": 1}, {"step": 0.0}):
         with pytest.raises(ValueError):
             Grid(**bad)
+
+
+def test_grouped_tables_shift_nodes_by_the_group_their_column_records():
+    grouped = 0
+    for seed in range(60):
+        scm = TablePrior().realize(seed)
+        if "group" not in scm.columns:
+            continue
+        grouped += 1
+        frame, latents = scm.sample_with_latents(800, seed=seed)
+        codes = scm.columns["group"].codes(latents["group"])
+        effects = [
+            edge
+            for node in scm.nodes.values()
+            for edge in node.edges
+            if isinstance(edge, QuantileEdge) and edge.parent == "g"
+        ]
+        assert effects
+        for edge in effects:
+            levels = bin_levels(
+                latents["g"][:, 0], level_edges(latents["g"][:, 0], edge.probabilities)
+            )
+            assert (levels == codes).all()
+        assert frame["group"].nunique() > 1
+    assert 5 < grouped < 30
