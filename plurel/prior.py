@@ -93,6 +93,10 @@ GROUPED_SHARE = 0.25
 GROUP_COUNT = LogIntegersRange(5, 500)
 GROUP_REACH = Range(0.2, 0.8)
 GROUP_EFFECT = LogRange(0.3, 2.0)
+DRIFTING_SHARE = 0.5
+DRIFT_REGIMES = LogIntegersRange(2, 12)
+DRIFT_EFFECT = LogRange(0.1, 1.0)
+CLOCK = TimeSeries(Trend(1.0, 1.0), Cycle(1.0, 0.0), AutoRegressive(0.0, 0.0))
 SPARSE_COLUMN_SHARE = Range(0.5, 0.8)
 SPARSE_OBSERVED = LogRange(0.01, 0.1)
 QUADRATIC_MAX_INPUTS = 20
@@ -493,6 +497,8 @@ class TablePrior:
                 nodes[name] = replace(node, edges=tuple(_reparent(e, feedback) for e in node.edges))
         if self.column_binned_share.high > 0 and rng.random() < GROUPED_SHARE:
             columns["group"] = self.group(nodes, rng)
+        if time and self.root_series_share.high > 0 and rng.random() < DRIFTING_SHARE:
+            self.drift(nodes, rng)
         if time:
             columns["time"] = Column(Node(noise=self.time_calendars.draw(rng)), "timestamp")
         return Table({**nodes, **columns}, time_column="time" if time else None)
@@ -529,8 +535,7 @@ class TablePrior:
         probabilities = tuple(float(p) for p in rng.permutation(sizes / sizes.sum()))
         nodes["g"] = Node(dim=1, standardize=True)
         reach, effect = GROUP_REACH.draw(rng), GROUP_EFFECT.draw(rng)
-        summing = [name for name, node in nodes.items() if name[0] == "n" and node.op == "sum"]
-        summing = [name for name in summing if nodes[name].edges] or summing
+        summing = _summing(nodes)
         shifted = [name for name in summing if rng.random() < reach] or [str(rng.choice(summing))]
         for name in shifted:
             shifts = rng.normal(0.0, effect, (k, nodes[name].dim))
@@ -543,6 +548,21 @@ class TablePrior:
             categories=categories,
             probabilities=probabilities,
         )
+
+    def drift(self, nodes: dict[str, Node], rng: np.random.Generator) -> None:
+        """Make an event table drift: a `clock` root that is each row's place in time, and a share of
+        the summing nodes, at least one, shifted per period of time and along a trend in time."""
+        nodes["clock"] = Node(dim=1, noise=CLOCK)
+        k = DRIFT_REGIMES.draw(rng)
+        periods = tuple(float(p) for p in rng.dirichlet(np.ones(k)))
+        reach, effect = GROUP_REACH.draw(rng), DRIFT_EFFECT.draw(rng)
+        summing = _summing(nodes)
+        shifted = [name for name in summing if rng.random() < reach] or [str(rng.choice(summing))]
+        for name in shifted:
+            dim = nodes[name].dim
+            regimes = QuantileEdge("clock", periods, rng.normal(0.0, effect, (k, dim)))
+            trend = MatrixEdge("clock", rng.normal(0.0, effect, (1, dim)))
+            nodes[name] = replace(nodes[name], edges=nodes[name].edges + (regimes, trend))
 
     def feedback(
         self,
@@ -666,6 +686,12 @@ class TablePrior:
                 **blanks,
             )
         return Column(node, marginal=self.column_marginals.draw(rng), **blanks)
+
+
+def _summing(nodes: Mapping[str, Node]) -> list[str]:
+    """The drawn summing nodes that read others, or every drawn summing node if none does."""
+    summing = [name for name, node in nodes.items() if name[0] == "n" and node.op == "sum"]
+    return [name for name in summing if nodes[name].edges] or summing
 
 
 def _readers(scm: Table) -> list[str]:

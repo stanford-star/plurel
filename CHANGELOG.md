@@ -9,6 +9,11 @@ here.
 
 PluRel v2 is under active development toward a v2-alpha release.
 
+- **Moves draws** of `TablePrior` and `SchemaPrior`: event tables drift. Half of the tables with a
+  time column, when time series are on, get a `clock` root holding each row's place in time; a
+  fifth to four fifths of their summing nodes, at least one, are shifted per period of time (2 to
+  12 periods, a `QuantileEdge` on the clock) and along a trend in time, so later rows follow
+  shifted mechanisms.
 - **Moves draws** of `TablePrior` and `SchemaPrior`: grouped tables. One table in four gets a group
   root `g` and a `group` column recording 5 to 500 groups of Zipf-like sizes; a fifth to four
   fifths of its summing nodes are shifted by a random effect per group and dimension (a
