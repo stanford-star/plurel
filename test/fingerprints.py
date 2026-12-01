@@ -3,8 +3,8 @@
 Digests are stored per platform, since exact bytes hold within a platform only: transcendental
 functions and matrix products differ in their last bits across operating systems and processors.
 `python test/fingerprints.py` prints whether this platform's stored digests in fingerprints.json
-still match; `--update` rewrites them, which a change that moves draws on purpose does on every
-tested platform, and its PR says so; `--save DIR` writes the draws themselves as parquet, to compare
+still match; `--update` rewrites them, which a change that moves draws on purpose does on macOS,
+saying so in its PR, while the Linux digests are rewritten at the next release; `--save DIR` writes the draws themselves as parquet, to compare
 platforms with scripts/compare_draws.py. See COMPATIBILITY.md for what is promised exactly and what
 not.
 """

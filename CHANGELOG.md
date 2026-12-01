@@ -9,6 +9,8 @@ here.
 
 PluRel v2 is under active development toward a v2-alpha release.
 
+- Linux fingerprints are checked and refreshed at releases, not on every pull request: exact
+  bytes on Linux hold per release, on macOS per commit (see COMPATIBILITY.md).
 - **Moves draws** of `SchemaPrior`: affinity keys of event tables follow time. The child's
   affinity node of an event table reads a `clock` root, each row's place in time (the drifting
   table's own, or a new one), besides its drawn root, so the parents its rows pick change over time

@@ -384,10 +384,11 @@ pixi run typecheck   # pyright over the public API
 pixi run examples    # every README block, and each quickstart on its own
 pixi run recipes     # every script in examples/, small, each in its own process
 pixi run bench       # generation time and memory, see benchmarks/README.md
-pixi run fingerprints  # rewrite test/fingerprints.json, for a change that moves draws on purpose
+pixi run fingerprints  # rewrite this platform's digests, for a change that moves draws on purpose
 ```
 
-CI runs these on every pull request to `main` and `v2`, on Linux and macOS. The v1 generator, the
+CI runs these on every pull request to `main`, `v2` and `v2-*` branches, on Linux and macOS; the
+Linux fingerprints are checked at releases ([COMPATIBILITY.md](COMPATIBILITY.md)). The v1 generator, the
 paper-exact code, remains at the [`v1.1.0`](https://github.com/stanford-star/plurel/tree/v1.1.0)
 and [`v1.0.0`](https://github.com/stanford-star/plurel/tree/v1.0.0) tags.
 

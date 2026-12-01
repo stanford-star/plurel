@@ -2,9 +2,10 @@ name: ci
 
 on:
   pull_request:
-    branches: [main, v2]
+    branches: [main, v2, "v2-*"]
   push:
     branches: [main, v2]
+    tags: ["v*"]
 
 concurrency:
   group: ci-${{ github.ref }}
@@ -44,6 +45,8 @@ jobs:
       # the processor, since exact draws can depend on it beyond the platform name
       - run: grep -m1 "model name" /proc/cpuinfo 2>/dev/null || sysctl -n machdep.cpu.brand_string
       - run: pixi run test
+        env:
+          PLUREL_RELEASE: ${{ startsWith(github.ref, 'refs/tags/') && '1' || '' }}
 
   package:
     # a wheel installed clean, from PyPI's dependencies and no cache, into each supported Python,

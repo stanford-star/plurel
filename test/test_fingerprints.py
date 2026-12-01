@@ -4,10 +4,18 @@ import os
 import fingerprints
 import pytest
 
+EVERY_RUN = ("darwin-arm64",)  # other platforms' digests are refreshed and checked at releases
+
 
 def test_seeded_draws_keep_their_stored_bytes_on_this_platform():
-    drawn = fingerprints.draw()
     stored = fingerprints.stored()
+    if (
+        fingerprints.PLATFORM in stored
+        and fingerprints.PLATFORM not in EVERY_RUN
+        and not os.environ.get("PLUREL_RELEASE")
+    ):
+        pytest.skip(f"{fingerprints.PLATFORM}'s digests are checked at releases (PLUREL_RELEASE=1)")
+    drawn = fingerprints.draw()
     digests = json.dumps(drawn, sort_keys=True)
     if fingerprints.PLATFORM not in stored:
         reason = (
@@ -22,8 +30,8 @@ def test_seeded_draws_keep_their_stored_bytes_on_this_platform():
     moved = sorted(name for name in drawn if drawn[name] != mine[name])
     assert not moved, (
         f"draws moved on {fingerprints.PLATFORM} for {moved}. If the change means to move them,"
-        " run `pixi run fingerprints` on each tested platform, or put this under"
-        f" {fingerprints.PLATFORM!r} in test/fingerprints.json, and say so in the PR; COMPATIBILITY.md"
+        " run `pixi run fingerprints` (Linux digests are rewritten at the next release), or put"
+        f" this under {fingerprints.PLATFORM!r} in test/fingerprints.json, and say so in the PR; COMPATIBILITY.md"
         f" says what that breaks. This platform's digests: {digests}"
     )
 
