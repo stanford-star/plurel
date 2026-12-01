@@ -9,6 +9,12 @@ here.
 
 PluRel v2 is under active development toward a v2-alpha release.
 
+- **Moves draws** of `TablePrior` and `SchemaPrior`: four edge families from NVIDIA Kumo Tabular's
+  prior. `cluster` is a `SoftClusterEdge`, a soft assignment to drawn centers mixed by Kumo
+  weights; `discretize` maps the nearest of up to 255 centers, under a drawn p-norm, to a value
+  row; `gp` is a `FourierEdge` with Kumo's heavy-tailed radial or per-coordinate spectrum and 256
+  features; `product` is a `ProductEdge`, the product of two edges of other families. `NearestEdge`
+  gains `values` and `p`, defaulting to one-hot over centers under the 2-norm as before.
 - **Moves draws** of `TablePrior` and `SchemaPrior`: weights and activations from NVIDIA Kumo
   Tabular's prior. Each matrix or MLP edge draws its weights from one of `plurel.weights.SAMPLERS`:
   Gaussian, power-law, low-rank singular values, kernel between anchor points, or an activation of

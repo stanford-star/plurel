@@ -22,15 +22,22 @@ from plurel.distributions import (
 from plurel.graph import (
     REDUCTIONS,
     Foreign,
+    FourierEdge,
+    LinearEdge,
     LookupEdge,
+    MatrixEdge,
+    MLPEdge,
     NearestEdge,
+    ProductEdge,
+    QuadraticEdge,
     ReadEdge,
+    SoftClusterEdge,
     Summary,
+    TreeEdge,
 )
 from plurel.io import create_database
 from plurel.links import TreeLink
 from plurel.prior import (
-    FAMILIES,
     Choices,
     IntegersRange,
     LogIntegersRange,
@@ -107,7 +114,18 @@ def test_table_prior_realizes_valid_diverse_tables():
                 assert (frame[name].dropna() == 0.0).mean() > 0.1
         if time:
             calendars.add(scm.nodes["time"].noise)
-    assert len(families) == len(FAMILIES)
+    assert families == {
+        LinearEdge,
+        LookupEdge,
+        MatrixEdge,
+        NearestEdge,
+        MLPEdge,
+        TreeEdge,
+        FourierEdge,
+        QuadraticEdge,
+        SoftClusterEdge,
+        ProductEdge,
+    }
     assert kinds == {"key", "numeric", "categorical", "timestamp"}
     assert ops == set(REDUCTIONS)
     assert noises == {

@@ -36,8 +36,10 @@ from plurel.graph import (
     MLPEdge,
     NearestEdge,
     Node,
+    ProductEdge,
     QuadraticEdge,
     ReadEdge,
+    SoftClusterEdge,
     Summary,
     TreeEdge,
 )
@@ -61,7 +63,7 @@ from plurel.random import (
     generator,
 )
 from plurel.schema import Schema, Table
-from plurel.weights import ELEMENTWISE, SAMPLERS, activation, weights
+from plurel.weights import ELEMENTWISE, SAMPLERS, activation, power_law, weights
 
 WORKWEEK = (1.0,) * 5 + (0.3, 0.3)
 LEISURE = (0.6,) * 4 + (0.8, 1.0, 1.0)
@@ -77,6 +79,12 @@ ZERO_INFLATED = tuple(
 )
 OUTLIERS = Mixture((Normal(), Normal(0.0, 8.0)), (0.97, 0.03))
 QUADRATIC_MAX_INPUTS = 20
+DISTANCE_P = LogRange(0.5, 4.0)
+DISCRETE_CENTERS = LogIntegersRange(2, 255)
+CLUSTER_Q = Range(1.0, 2.0)
+GP_FEATURES = 256
+GP_SHAPE = LogRange(2.0, 20.0)
+GP_SCALE = LogRange(0.5, 10.0)
 
 
 def _linear(prior, parent: str, d_in: int, d_out: int, rng: np.random.Generator) -> Edge:
@@ -94,7 +102,45 @@ def _matrix(prior, parent: str, d_in: int, d_out: int, rng: np.random.Generator)
 
 
 def _nearest(prior, parent: str, d_in: int, d_out: int, rng: np.random.Generator) -> Edge:
-    return NearestEdge(parent, rng.normal(size=(d_out, d_in)))
+    return NearestEdge(parent, rng.normal(size=(d_out, d_in)), p=DISTANCE_P.draw(rng))
+
+
+def _discretize(prior, parent: str, d_in: int, d_out: int, rng: np.random.Generator) -> Edge:
+    centers = rng.normal(size=(DISCRETE_CENTERS.draw(rng), d_in))
+    values = centers @ weights(str(rng.choice(tuple(SAMPLERS))), d_in, d_out, rng)
+    return NearestEdge(parent, centers, values, p=DISTANCE_P.draw(rng))
+
+
+def _cluster(prior, parent: str, d_in: int, d_out: int, rng: np.random.Generator) -> Edge:
+    m = LogIntegersRange(2, max(16, 2 * d_out)).draw(rng)
+    centers = rng.normal(0.0, np.sqrt(2.0), (m, d_in))
+    scales = np.exp(rng.uniform() * rng.normal(size=m))
+    mix = weights(str(rng.choice(tuple(SAMPLERS))), m, d_out, rng)
+    p, q = float(rng.choice((1.0, 2.0))), CLUSTER_Q.draw(rng)
+    return SoftClusterEdge(parent, centers, scales, mix, p=p, q=q)
+
+
+def _gp(prior, parent: str, d_in: int, d_out: int, rng: np.random.Generator) -> Edge:
+    radius = (1.0 - rng.random((GP_FEATURES, 1))) ** (1.0 / (1.0 - GP_SHAPE.draw(rng))) - 1.0
+    if rng.random() < 0.5:
+        frequencies = (1.0 - rng.random((GP_FEATURES, d_in))) ** (
+            1.0 / (1.0 - GP_SHAPE.draw(rng))
+        ) - 1.0
+    else:
+        directions = rng.normal(size=(GP_FEATURES, d_in))
+        directions /= np.linalg.norm(directions, axis=1, keepdims=True)
+        mixing = rng.normal(size=(d_in, d_in))
+        mixing /= np.linalg.norm(mixing, axis=1, keepdims=True)
+        projection = GP_SCALE.draw(rng) * power_law((d_in,), rng)[:, None] * mixing
+        frequencies = (radius * directions) @ projection
+    phases = rng.uniform(0.0, 2.0 * np.pi, GP_FEATURES)
+    out = rng.normal(size=(GP_FEATURES, d_out)) / np.sqrt(GP_FEATURES)
+    return FourierEdge(parent, frequencies.T, phases, out)
+
+
+def _product(prior, parent: str, d_in: int, d_out: int, rng: np.random.Generator) -> Edge:
+    first, second = (prior.edge(parent, d_in, d_out, False, rng, ("product",)) for _ in range(2))
+    return ProductEdge(parent, first, second)
 
 
 def _mlp(prior, parent: str, d_in: int, d_out: int, rng: np.random.Generator) -> Edge:
@@ -144,9 +190,14 @@ BUILDERS = {
     "tree": _tree,
     "fourier": _fourier,
     "quadratic": _quadratic,
+    "discretize": _discretize,
+    "cluster": _cluster,
+    "gp": _gp,
+    "product": _product,
 }
 FAMILIES = tuple(BUILDERS)
 FITS = {
+    "product": lambda d_in, d_out, block: not block,
     "linear": lambda d_in, d_out, block: d_in == d_out and not block,
     "lookup": lambda d_in, d_out, block: d_in == d_out == 1 and not block,
     "nearest": lambda d_in, d_out, block: d_out >= 2,
@@ -193,7 +244,8 @@ class TablePrior:
         key_reader_share: Share of the table's nodes that read the edges crossing one key, drawn
             per key; at least one node reads.
         edge_families: Edge family per edge, among those fitting its widths: linear keeps a
-            numeric node's width, lookup a width of one, nearest needs at least two outputs.
+            numeric node's width, lookup a width of one, nearest needs at least two outputs, and a
+            product of two other families never feeds a categorical node.
         root_noise: Exogenous distribution of a source node.
         root_series_share: Share of the source nodes of a table with a time column that are time
             series over the rows, which a calendar keeps in time order.
@@ -405,10 +457,16 @@ class TablePrior:
         return Node(edges, op, noise=noise, standardize=True)
 
     def edge(
-        self, parent: str, d_in: int, d_out: int, block: bool, rng: np.random.Generator
+        self,
+        parent: str,
+        d_in: int,
+        d_out: int,
+        block: bool,
+        rng: np.random.Generator,
+        exclude: tuple[str, ...] = (),
     ) -> Edge:
         unfit = tuple(name for name, fits in FITS.items() if not fits(d_in, d_out, block))
-        family = self.edge_families.without(unfit).draw(rng)
+        family = self.edge_families.without(unfit + exclude).draw(rng)
         return BUILDERS[family](self, parent, d_in, d_out, rng)
 
     def indicator(self, dims: list[int], rng: np.random.Generator) -> Node:

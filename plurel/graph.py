@@ -37,6 +37,7 @@ TRANSFORM_NAMES = tuple(TRANSFORMS)
 ROWWISE = ("softmax", "argmax", "rank")
 
 QUADRATIC_CHUNK = 65536  # rows a quadratic edge expands at once: its product is features^2 wide
+DISTANCE_CELLS = 2**22
 COMPOUND_SPAN = 2.5  # the compounding sum is clipped here, so the product stays within decades
 
 REDUCTIONS: dict[str, Callable[[list[np.ndarray]], np.ndarray]] = {
@@ -72,6 +73,16 @@ class Power:
     def __call__(self, x: np.ndarray) -> np.ndarray:
         clipped = np.clip(x, -3.0 if self.signed else 0.0, 3.0)
         return np.sign(clipped) * (np.abs(clipped) / 3.0) ** self.exponent
+
+
+def minkowski(x: np.ndarray, centers: np.ndarray, p: float) -> np.ndarray:
+    """Sum over features of |x - center|^p for every row and center, rows taken in chunks."""
+    out = np.empty((len(x), len(centers)))
+    chunk = max(1, DISTANCE_CELLS // max(1, centers.size))
+    for start in range(0, len(x), chunk):
+        rows = x[start : start + chunk]
+        out[start : start + chunk] = (np.abs(rows[:, None] - centers[None]) ** p).sum(-1)
+    return out
 
 
 def apply_transform(transform: Function, x: np.ndarray) -> np.ndarray:
@@ -210,15 +221,80 @@ class MatrixEdge(Edge):
 
 @dataclass(frozen=True)
 class NearestEdge(Edge):
+    """The nearest center under the p-norm: one-hot over centers, or its row of `values`."""
+
     centers: np.ndarray
+    values: np.ndarray | None = None
+    p: float = 2.0
+
+    def __post_init__(self) -> None:
+        if not 0.0 < self.p < np.inf:
+            raise ValueError("p must be positive and finite")
+        if self.centers.ndim != 2 or self.values is not None and self.values.ndim != 2:
+            raise ValueError("centers and values must be matrices")
+        if self.values is not None and len(self.values) != len(self.centers):
+            raise ValueError("one row of values per center")
 
     @property
     def dim(self) -> int:
-        return len(self.centers)
+        return len(self.centers) if self.values is None else self.values.shape[1]
 
     def apply(self, x: np.ndarray) -> np.ndarray:
-        distances = (self.centers**2).sum(1) - 2.0 * x @ self.centers.T
-        return np.eye(self.dim)[distances.argmin(1)]
+        if self.p == 2.0:
+            distances = (self.centers**2).sum(1) - 2.0 * x @ self.centers.T
+        else:
+            distances = minkowski(x, self.centers, self.p)
+        nearest = distances.argmin(1)
+        return np.eye(len(self.centers))[nearest] if self.values is None else self.values[nearest]
+
+
+@dataclass(frozen=True)
+class SoftClusterEdge(Edge):
+    """Soft assignment to centers, softmax of -log(scale) - (p-distance / scale)^q, mixed by weights."""
+
+    centers: np.ndarray
+    scales: np.ndarray
+    weights: np.ndarray
+    p: float = 2.0
+    q: float = 2.0
+
+    def __post_init__(self) -> None:
+        if not self.centers.ndim == self.weights.ndim == 2 or self.scales.ndim != 1:
+            raise ValueError("centers and weights must be matrices, scales a vector")
+        if not len(self.centers) == len(self.scales) == len(self.weights):
+            raise ValueError("one scale and one row of weights per center")
+        if not (self.scales > 0).all() or not (0.0 < self.p < np.inf and 0.0 < self.q < np.inf):
+            raise ValueError("scales, p and q must be positive")
+
+    @property
+    def dim(self) -> int:
+        return self.weights.shape[1]
+
+    def apply(self, x: np.ndarray) -> np.ndarray:
+        distance = minkowski(x, self.centers, self.p) ** (1.0 / self.p)
+        logits = -np.log(self.scales) - (distance / self.scales) ** self.q
+        return _softmax(logits) @ self.weights
+
+
+@dataclass(frozen=True)
+class ProductEdge(Edge):
+    """The elementwise product of two edges on the same parent."""
+
+    first: Edge
+    second: Edge
+
+    def __post_init__(self) -> None:
+        if not self.first.parent == self.second.parent == self.parent:
+            raise ValueError("both edges read the product's parent")
+        if self.first.dim != self.second.dim:
+            raise ValueError("both edges give the same width")
+
+    @property
+    def dim(self) -> int:
+        return self.first.dim
+
+    def apply(self, x: np.ndarray) -> np.ndarray:
+        return self.first.apply(x) * self.second.apply(x)
 
 
 @dataclass(frozen=True)
