@@ -9,6 +9,7 @@ from plurel.graph import (
     REDUCTIONS,
     ROWWISE,
     TRANSFORM_NAMES,
+    ForestEdge,
     FourierEdge,
     LinearEdge,
     LookupEdge,
@@ -53,6 +54,12 @@ FOURIER = FourierEdge(
     PARAMS.standard_normal((5, 2)),
 )
 QUADRATIC = QuadraticEdge("h", PARAMS.standard_normal((2, 4, 4)))
+FOREST = ForestEdge(
+    "h",
+    np.array([[0, 2, -1, -1, -1, -1, -1], [1, -1, -1, -1, -1, -1, -1]]),
+    np.array([[0.0, 0.5, 0, 0, 0, 0, 0], [-0.3, 0, 0, 0, 0, 0, 0]]),
+    PARAMS.standard_normal((2, 7, 2)),
+)
 EDGE_EXAMPLES = {
     "read": ReadEdge("h", dim=3),
     "slot": ReadEdge("h", slot=1),
@@ -62,6 +69,7 @@ EDGE_EXAMPLES = {
     "nearest": NearestEdge("h", CENTERS),
     "mlp": MLP,
     "tree": TREE,
+    "forest": FOREST,
     "fourier": FOURIER,
     "quadratic": QUADRATIC,
 }
@@ -198,6 +206,30 @@ def test_mlp_edge_places_activations_between_layers(latents):
     np.testing.assert_allclose(first.apply(h), np.tanh(h) @ w1)
     with pytest.raises(ValueError):
         MLPEdge("h", (w1,), activations=("tanh",))
+
+
+def test_forest_edge_averages_the_leaves_rows_reach(latents):
+    h = latents["h"]
+    first = np.where(h[:, 0] > 0.0, 2, np.where(h[:, 2] > 0.5, 4, 3))
+    second = np.where(h[:, 1] > -0.3, 2, 1)
+    expected = (FOREST.values[0, first] + FOREST.values[1, second]) / 2
+    np.testing.assert_allclose(FOREST.apply(h), expected)
+    np.testing.assert_allclose(
+        replace(FOREST, standardize=True).apply(h), FOREST.apply(standardize(h))
+    )
+    for bad in (
+        lambda: replace(FOREST, features=FOREST.features[:, :6]),
+        lambda: replace(FOREST, values=FOREST.values[:, :, 0]),
+        lambda: replace(FOREST, features=np.full((2, 7), 0)),
+        lambda: replace(FOREST, thresholds=np.full((2, 7), np.nan)),
+        lambda: replace(FOREST, features=np.zeros((0, 7), dtype=int)),
+        lambda: replace(FOREST, features=FOREST.features.astype(float)),
+        lambda: replace(FOREST, features=np.where(FOREST.features == 2, 5, FOREST.features)).apply(
+            latents["h"]
+        ),
+    ):
+        with pytest.raises(ValueError):
+            bad()
 
 
 def test_tree_edge_averages_oblivious_tree_leaves(latents):

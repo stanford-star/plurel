@@ -9,6 +9,12 @@ here.
 
 PluRel v2 is under active development toward a v2-alpha release.
 
+- **Moves draws** of `TablePrior` and `SchemaPrior`: a new edge family, `fitted`, as Mitra's and
+  TabICL's priors fit trees to random functions. It grows 1 to 16 trees as extremely randomized
+  trees grow, on 16 to 512 standard-normal points labeled by a drawn matrix, MLP, GP or quadratic
+  edge, 2 to 9 levels deep, so each tree is a piecewise approximation of a smooth function that
+  splits where the inputs lie. New edge: `ForestEdge(parent, features, thresholds, values)`,
+  binary trees in a flat layout.
 - **Moves draws** of `TablePrior` and `SchemaPrior`: `node_noise_std` ranges from 0.001 to 2.0,
   not 0.5, so a numeric node, missingness indicators included, keeps 20% to nearly all of its
   variance from its parents, not 80% or more, and fewer columns are near-deterministic.

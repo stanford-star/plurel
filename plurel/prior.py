@@ -33,6 +33,7 @@ from plurel.graph import (
     COMPLETE,
     Edge,
     Foreign,
+    ForestEdge,
     FourierEdge,
     LinearEdge,
     LookupEdge,
@@ -48,6 +49,7 @@ from plurel.graph import (
     Summary,
     TreeEdge,
     apply_transform,
+    standardize,
 )
 from plurel.layouts import (
     BarabasiAlbert,
@@ -107,6 +109,10 @@ CLUSTER_Q = Range(1.0, 2.0)
 GP_FEATURES = 256
 GP_SHAPE = LogRange(2.0, 20.0)
 GP_SCALE = LogRange(0.5, 10.0)
+FITTED_BASE = LogIntegersRange(16, 512)
+FITTED_DEPTH = IntegersRange(2, 9)
+FITTED_TREES = LogIntegersRange(1, 16)
+FITTED_TARGETS = ("matrix", "mlp", "gp", "quadratic")
 NODE_SCALE = LogRange(0.1, 10.0)
 
 
@@ -188,6 +194,42 @@ def _tree(prior, parent: str, d_in: int, d_out: int, rng: np.random.Generator) -
     )
 
 
+def _grow(
+    x: np.ndarray, y: np.ndarray, depth: int, rng: np.random.Generator
+) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """One tree grown as extremely randomized trees grow: each node splits a random feature at a
+    uniform point of its rows' range, down to `depth` or a single row; leaves hold mean targets."""
+    nodes = 2 ** (depth + 1) - 1
+    features, thresholds = np.full(nodes, -1), np.zeros(nodes)
+    values = np.zeros((nodes, y.shape[1]))
+    members = {0: np.arange(len(x))}
+    for node in range(nodes):
+        rows = members.pop(node, None)
+        if rows is None:
+            continue
+        values[node] = y[rows].mean(0)
+        if node >= 2**depth - 1:
+            continue
+        feature = int(rng.integers(x.shape[1]))
+        low, high = x[rows, feature].min(), x[rows, feature].max()
+        threshold = rng.uniform(low, high)
+        if not low <= threshold < high:
+            continue
+        features[node], thresholds[node] = feature, threshold
+        right = x[rows, feature] > threshold
+        members[2 * node + 1], members[2 * node + 2] = rows[~right], rows[right]
+    return features, thresholds, values
+
+
+def _fitted(prior, parent: str, d_in: int, d_out: int, rng: np.random.Generator) -> Edge:
+    base = rng.standard_normal((FITTED_BASE.draw(rng), d_in))
+    target = BUILDERS[str(rng.choice(FITTED_TARGETS))](prior, parent, d_in, d_out, rng)
+    y = standardize(target.apply(base))
+    depth, trees = FITTED_DEPTH.draw(rng), FITTED_TREES.draw(rng)
+    grown = [_grow(base, y, depth, rng) for _ in range(trees)]
+    return ForestEdge(parent, *(np.stack(part) for part in zip(*grown)), standardize=True)
+
+
 def _fourier(prior, parent: str, d_in: int, d_out: int, rng: np.random.Generator) -> Edge:
     frequencies = rng.normal(size=(d_in, prior.fourier_frequency_count)) * rng.uniform(0.5, 3.0)
     phases = rng.uniform(0.0, 2.0 * np.pi, prior.fourier_frequency_count)
@@ -211,6 +253,7 @@ BUILDERS = {
     "nearest": _nearest,
     "mlp": _mlp,
     "tree": _tree,
+    "fitted": _fitted,
     "fourier": _fourier,
     "quadratic": _quadratic,
     "discretize": _discretize,
