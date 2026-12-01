@@ -9,6 +9,13 @@ here.
 
 PluRel v2 is under active development toward a v2-alpha release.
 
+- **Moves draws** of `TablePrior` and `SchemaPrior`: weights and activations from NVIDIA Kumo
+  Tabular's prior. Each matrix or MLP edge draws its weights from one of `plurel.weights.SAMPLERS`:
+  Gaussian, power-law, low-rank singular values, kernel between anchor points, or an activation of
+  one of those, each output's weights at unit norm. MLP hidden
+  layers draw a named activation or, one time in three, a `Power` (signed or rectified, exponent
+  0.1 to 10). New named transforms: `bump`, `unit`, `sign`, `round`, `modulo`, `logabs`, and the
+  per-row `softmax`, `argmax` and `rank`; declared tables keep drawing what they did.
 - **Moves draws** of `TablePrior` and `SchemaPrior`: a categorical node maps its scores to normal
   quantiles by rank (`Node(normal_scores=True)`) before its bias and noise, instead of
   standardizing them, so a few outlying rows can no longer pin every other row to one class and

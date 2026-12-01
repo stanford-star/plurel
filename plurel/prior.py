@@ -27,7 +27,6 @@ from plurel.distributions import (
 )
 from plurel.graph import (
     COMPLETE,
-    TRANSFORM_NAMES,
     Edge,
     Foreign,
     FourierEdge,
@@ -62,8 +61,8 @@ from plurel.random import (
     generator,
 )
 from plurel.schema import Schema, Table
+from plurel.weights import ELEMENTWISE, SAMPLERS, activation, weights
 
-ACTIVATIONS = tuple(name for name in TRANSFORM_NAMES if name != "identity")
 WORKWEEK = (1.0,) * 5 + (0.3, 0.3)
 LEISURE = (0.6,) * 4 + (0.8, 1.0, 1.0)
 EVENING_HOURS = (0.2,) * 8 + (0.5,) * 9 + (1.0,) * 5 + (0.4,) * 2
@@ -81,7 +80,7 @@ QUADRATIC_MAX_INPUTS = 20
 
 
 def _linear(prior, parent: str, d_in: int, d_out: int, rng: np.random.Generator) -> Edge:
-    return LinearEdge(parent, float(rng.normal()), str(rng.choice(TRANSFORM_NAMES)), dim=d_in)
+    return LinearEdge(parent, float(rng.normal()), str(rng.choice(ELEMENTWISE)), dim=d_in)
 
 
 def _lookup(prior, parent: str, d_in: int, d_out: int, rng: np.random.Generator) -> Edge:
@@ -91,7 +90,7 @@ def _lookup(prior, parent: str, d_in: int, d_out: int, rng: np.random.Generator)
 
 
 def _matrix(prior, parent: str, d_in: int, d_out: int, rng: np.random.Generator) -> Edge:
-    return MatrixEdge(parent, rng.normal(0.0, 1.0 / np.sqrt(d_in), (d_in, d_out)))
+    return MatrixEdge(parent, weights(str(rng.choice(tuple(SAMPLERS))), d_in, d_out, rng))
 
 
 def _nearest(prior, parent: str, d_in: int, d_out: int, rng: np.random.Generator) -> Edge:
@@ -101,10 +100,11 @@ def _nearest(prior, parent: str, d_in: int, d_out: int, rng: np.random.Generator
 def _mlp(prior, parent: str, d_in: int, d_out: int, rng: np.random.Generator) -> Edge:
     hidden = [prior.mlp_hidden_width.draw(rng) for _ in range(prior.mlp_layer_count.draw(rng))]
     widths, gain = [d_in, *hidden, d_out], prior.mlp_weight_scale.draw(rng)
-    weights = tuple(rng.normal(0.0, gain / np.sqrt(a), (a, b)) for a, b in zip(widths, widths[1:]))
+    sampler = str(rng.choice(tuple(SAMPLERS)))
+    layers = tuple(gain * weights(sampler, a, b, rng) for a, b in zip(widths, widths[1:]))
     biases = tuple(rng.normal(0.0, 0.5, b) for b in hidden) + (np.zeros(d_out),)
-    activations = ("identity", *(str(rng.choice(ACTIVATIONS)) for _ in hidden), "identity")
-    return MLPEdge(parent, weights, biases, activations)
+    activations = ("identity", *(activation(rng, width) for width in hidden), "identity")
+    return MLPEdge(parent, layers, biases, activations)
 
 
 def _tree(prior, parent: str, d_in: int, d_out: int, rng: np.random.Generator) -> Edge:
@@ -205,7 +205,7 @@ class TablePrior:
         series_noise_std: Standard deviation of that noise.
         mlp_hidden_width: Hidden width of an MLP edge.
         mlp_layer_count: Hidden layers of an MLP edge.
-        mlp_weight_scale: Gain of the weights of an MLP edge over the 1/sqrt(fan-in) scale.
+        mlp_weight_scale: Gain of the weights of an MLP edge over unit-norm weights per output.
         tree_count: Oblivious trees in a tree edge.
         tree_depth: Depth of each oblivious tree.
         fourier_frequency_count: Random Fourier features in a Fourier edge.

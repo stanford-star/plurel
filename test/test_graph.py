@@ -6,6 +6,7 @@ import pytest
 from plurel.distributions import Gumbel, Mixture, Normal
 from plurel.graph import (
     REDUCTIONS,
+    ROWWISE,
     TRANSFORM_NAMES,
     FourierEdge,
     LinearEdge,
@@ -14,6 +15,7 @@ from plurel.graph import (
     MLPEdge,
     NearestEdge,
     Node,
+    Power,
     QuadraticEdge,
     ReadEdge,
     TreeEdge,
@@ -266,3 +268,19 @@ def test_normal_scores_split_classes_that_outliers_would_pin():
     assert 0.3 < classes[:, 0].mean() < 0.7
     with pytest.raises(ValueError, match="not both"):
         Node(dim=2, standardize=True, normal_scores=True)
+
+
+def test_rowwise_transforms_and_powers_act_per_row_within_bounds():
+    x = np.random.default_rng(0).normal(0.0, 5.0, (300, 4))
+    for name in ROWWISE:
+        np.testing.assert_allclose(apply_transform(name, x)[:5], apply_transform(name, x[:5]))
+    for power in (Power(0.1), Power(10.0), Power(2.0, signed=False)):
+        y = power(x)
+        assert (
+            np.isfinite(y).all()
+            and np.abs(y).max() <= 1.0
+            and (np.diff(power(np.sort(x[:, 0]))) >= 0).all()
+        )
+    assert (Power(2.0, signed=False)(x) >= 0).all()
+    with pytest.raises(ValueError, match="exponent"):
+        Power(0.0)
