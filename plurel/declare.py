@@ -41,7 +41,7 @@ from plurel.graph import (
     Recorded,
     Summary,
 )
-from plurel.links import Link, RandomLink
+from plurel.links import Link, NodeLink, RandomLink
 from plurel.random import Range
 
 Weight = float | Range
@@ -692,7 +692,7 @@ class ForeignKey(Drawable):
     is in the README's "Foreign key options at a glance"."""
 
     parent: str
-    link: Link = RandomLink()
+    link: Link | NodeLink = RandomLink()
     nullable: float = 0.0
     fill: float | None = None
     values: pd.Series | np.ndarray | Sequence[object] | None = None

@@ -29,7 +29,7 @@ from plurel.graph import (
     Recorded,
     Summary,
 )
-from plurel.links import TreeLink
+from plurel.links import NodeLink, TreeLink
 from plurel.random import Seed, generator, lane
 
 Entry = Declaration | ForeignKey | PrimaryKey | Derived | Node | Column  # what a table holds
@@ -484,6 +484,14 @@ class Schema:
                 raise ValueError(f"foreign key {column!r} refers to unknown table {fk.parent!r}")
             if isinstance(fk.link, TreeLink) and table != fk.parent:
                 raise ValueError("a tree link needs a self-referential foreign key")
+            if isinstance(fk.link, NodeLink):
+                child = self.tables[table].nodes.get(fk.link.child)
+                parent = self.tables[fk.parent].nodes.get(fk.link.parent)
+                if child is None or parent is None or child.dim != parent.dim:
+                    raise ValueError(
+                        f"{column!r} of {table!r} needs nodes {fk.link.child!r} of {table!r} and"
+                        f" {fk.link.parent!r} of {fk.parent!r}, equally wide"
+                    )
         self.keys = keys
         self.eventful = {t for t, scm in self.tables.items() if scm.time_column is not None}
         for (table, column), fk in keys.items():
@@ -552,6 +560,8 @@ class Schema:
         for mine, theirs in fk.match.items():
             reads += [self.matched_vertex(table, mine), self.matched_vertex(fk.parent, theirs)]
         reads += [self.matched_vertex(table, column) for column in fk.together]
+        if isinstance(fk.link, NodeLink):
+            reads += [(table, fk.link.child), (fk.parent, fk.link.parent)]
         if (table, column) in self.choosers:
             node, edges = self.choosers[table, column]
             reads += [(fk.parent, parent) for parent in node.parents]

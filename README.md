@@ -196,7 +196,7 @@ By default, each row picks its parent at random. A key's options change that:
 
 | Option | Says |
 |---|---|
-| `link` | How rows pick parents: `RandomLink()`, `HSBMLink(popularity=Pareto(2.5))` for a few popular parents, or `TreeLink(roots=0.05)` for a hierarchy within one table |
+| `link` | How rows pick parents: `RandomLink()`, `HSBMLink(popularity=Pareto(2.5))` for a few popular parents, `AffinityLink("style", "taste", strength=2.0)` for rows that pick parents whose hidden `taste` aligns with their own hidden `style`, or `TreeLink(roots=0.05)` for a hierarchy within one table |
 | `match={"region": "region"}` | Child and parent columns that must agree |
 | `prefer={Recorded("beds"): 0.05}` | Parents with more beds are picked more often |
 | `counts=Counts(4.0, causes=..., least=1, most=8)` | How many rows point at each parent, which sets the child table's size |

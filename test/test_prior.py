@@ -42,7 +42,7 @@ from plurel.graph import (
     level_edges,
 )
 from plurel.io import create_database
-from plurel.links import TreeLink
+from plurel.links import AffinityLink, TreeLink
 from plurel.prior import (
     Choices,
     IntegersRange,
@@ -400,6 +400,13 @@ def test_schema_prior_realizes_databases_that_influence_each_other_both_ways():
         for fk in bound(schema):
             if fk.table != fk.parent and schema.tables[fk.table].time_column is None:
                 seen.add("aggregate" if (fk.table, fk.column) in summarized_keys else "silent key")
+        for (table, column), fk in schema.keys.items():
+            if isinstance(fk.link, AffinityLink):
+                seen.add("affinity")
+                for side, node in ((table, fk.link.child), (fk.parent, fk.link.parent)):
+                    (anchor,) = schema.tables[side].nodes[node].parents
+                    assert not schema.tables[side].nodes[anchor].parents
+                    assert not {(side, node), (side, anchor)} & set(schema.crossings)
         for (table, name), edges in schema.crossings.items():
             scm = schema.tables[table]
             assert name[0] in "nm" and name[1:].isdigit()
@@ -424,7 +431,15 @@ def test_schema_prior_realizes_databases_that_influence_each_other_both_ways():
         for table in cut.table_dict.values():
             for column, parent in table.fkey_col_to_pkey_table.items():
                 assert table.df[column].dropna().lt(len(cut.table_dict[parent].df)).all()
-    assert seen == {"gather", "aggregate", "silent key", "self", "duplicate", "wide aggregate"}
+    assert seen == {
+        "gather",
+        "aggregate",
+        "silent key",
+        "self",
+        "duplicate",
+        "wide aggregate",
+        "affinity",
+    }
 
 
 def test_schema_prior_knobs_switch_cross_table_structure_off():
@@ -435,10 +450,12 @@ def test_schema_prior_knobs_switch_cross_table_structure_off():
         self_reference_share=Range(0.0, 0.0),
         fk_nullable_share=Range(0.0, 0.0),
         fk_duplicate_share=Range(0.0, 0.0),
+        link_affinity_share=Range(0.0, 0.0),
     )
     for seed in range(8):
         schema = quiet.realize(seed)
         assert not schema.crossings
+        assert not any(isinstance(fk.link, AffinityLink) for fk in schema.keys.values())
         assert len({(fk.table, fk.parent) for fk in bound(schema)}) == len(bound(schema))
         assert all(fk.nullable == 0.0 for fk in bound(schema))
         assert all(fk.table != fk.parent for fk in bound(schema))

@@ -58,7 +58,7 @@ from plurel.layouts import (
     ReverseRandomTree,
     WattsStrogatz,
 )
-from plurel.links import HSBMLink, Link, RandomLink, TreeLink
+from plurel.links import AffinityLink, HSBMLink, Link, RandomLink, TreeLink
 from plurel.random import (
     Choices,
     IntegersRange,
@@ -726,6 +726,19 @@ def _wire(
     return chosen
 
 
+def _anchor(scm: Table, rng: np.random.Generator) -> str | None:
+    """A drawn root of the table that is no time series, for affinity links to read; None if
+    there is none."""
+    roots = [
+        n
+        for n in scm.hidden
+        if not scm.nodes[n].parents
+        and scm.nodes[n].noise is not None
+        and not isinstance(scm.nodes[n].noise, TimeSeries)
+    ]
+    return str(rng.choice(roots)) if roots else None
+
+
 def _downstream(scm: Table, readers: list[str]) -> set[str]:
     """The readers and every node below them in the table's DAG."""
     below = set(readers)
@@ -769,6 +782,11 @@ class SchemaPrior:
         link_popularity: Per-parent popularity of an HSBM link; None for uniform.
         link_inactive_share: Share of parents an HSBM link leaves without children.
         link_random_share: Share of the keys that use a uniform link instead of an HSBM link.
+        link_affinity_share: Share of the keys between two tables with a free root each that use
+            an affinity link instead: child rows pick parents by the dot product of a node
+            reading the child's root and one reading the parent's, with the HSBM link's popularity
+            and inactive share. Those roots then read nothing across keys.
+        link_affinity_strength: Strength of an affinity link.
         fk_nullable_share: Share of the foreign keys that have null values.
         fk_nullable_rate: Null rate of a nullable foreign key.
         fk_duplicate_share: Share of the references that carry a second foreign key as well.
@@ -803,6 +821,8 @@ class SchemaPrior:
     link_popularity: Choices = Choices((None, Pareto(2.5)))
     link_inactive_share: Range = Range(0.0, 0.7)
     link_random_share: Range = Range(0.0, 0.4)
+    link_affinity_share: Range = Range(0.3, 1.0)
+    link_affinity_strength: Range = LogRange(1.0, 4.0)
     fk_nullable_share: Range = Range(0.0, 0.6)
     fk_nullable_rate: Range = Range(0.01, 0.3)
     fk_duplicate_share: Range = Range(0.0, 0.3)
@@ -840,6 +860,24 @@ class SchemaPrior:
                 keys[name][f"{parent}_id"] = self.fkey(parent, rng)
                 if rng.random() < self.fk_duplicate_share.draw(rng):
                     keys[name][f"{parent}_id2"] = self.fkey(parent, rng)
+        anchors = {name: _anchor(tables[name], rng) for name in names}
+        guarded: dict[str, set[str]] = {name: set() for name in names}
+        for name in names:
+            for column, fk in keys[name].items():
+                pair = anchors[name], anchors[fk.parent]
+                if None in pair or rng.random() >= self.link_affinity_share.draw(rng):
+                    continue
+                width = priors[name].node_width.draw(rng)
+                ends = (name, f"a_{column}"), (fk.parent, f"a_{name}_{column}")
+                for (table, node), anchor in zip(ends, pair):
+                    edge = priors[table].edge(
+                        anchor, tables[table].nodes[anchor].dim, width, False, rng
+                    )
+                    guarded[table] |= {anchor, node}
+                    tables[table] = tables[table].like(
+                        {**tables[table].table, node: Node(edge, noise=None, standardize=True)}
+                    )
+                keys[name][column] = replace(fk, link=self.affinity(ends[0][1], ends[1][1], rng))
         joined = [(name, column, fk) for name in names for column, fk in keys[name].items()]
         crossings: dict[str, dict[str, tuple[Edge, ...]]] = {name: {} for name in names}
         tainted: dict[str, set[str]] = {name: set() for name in names}
@@ -850,14 +888,18 @@ class SchemaPrior:
                     n: self.summary(name, column, n, child.nodes[n].dim, rng) for n in child.hidden
                 }
                 count = self.aggregate_count.draw(rng)
-                readers = _wire(parent, priors[fk.parent], crossings[fk.parent], tails, count, rng)
+                free = [n for n in _readers(parent) if n not in guarded[fk.parent]]
+                readers = _wire(
+                    parent, priors[fk.parent], crossings[fk.parent], tails, count, rng, free
+                )
                 tainted[fk.parent] |= _downstream(parent, readers)
         for name, column, fk in joined:
             child, parent = tables[name], tables[fk.parent]
             plain = [n for n in parent.hidden if n not in tainted[fk.parent]]
             tails = {n: (Foreign(column, n), parent.nodes[n].dim) for n in plain}
             count = self.gather_count.draw(rng)
-            _wire(child, priors[name], crossings[name], tails, count, rng)
+            free = [n for n in _readers(child) if n not in guarded[name]]
+            _wire(child, priors[name], crossings[name], tails, count, rng, free)
         for name in names:
             if name in static and rng.random() < self.self_reference_share.draw(rng):
                 link = TreeLink(self.self_reference_root_share.draw(rng))
@@ -867,7 +909,9 @@ class SchemaPrior:
                     n for n in scm.hidden if not scm.nodes[n].parents and n not in tainted[name]
                 ]
                 tails = {n: (Foreign("parent_id", n), scm.nodes[n].dim) for n in roots}
-                readers = [n for n in _readers(scm) if scm.nodes[n].parents]
+                readers = [
+                    n for n in _readers(scm) if scm.nodes[n].parents and n not in guarded[name]
+                ]
                 count = self.gather_count.draw(rng)
                 _wire(scm, priors[name], crossings[name], tails, count, rng, readers)
         return Schema(
@@ -927,3 +971,12 @@ class SchemaPrior:
             else 0.0
         )
         return ForeignKey(parent, self.link(rng), nullable=nullable, fill=0.0)
+
+    def affinity(self, child: str, parent: str, rng: np.random.Generator) -> AffinityLink:
+        return AffinityLink(
+            child,
+            parent,
+            self.link_affinity_strength.draw(rng),
+            popularity=self.link_popularity.draw(rng),
+            inactive=self.link_inactive_share.draw(rng),
+        )
