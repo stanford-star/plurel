@@ -9,6 +9,17 @@ here.
 
 PluRel v2 is under active development toward a v2-alpha release.
 
+- **Moves draws** of `TablePrior` and `SchemaPrior`: wider tables whose columns predict each other.
+  `TablePrior` draws 2 to 100 columns over 2 to 32 nodes up to 8 wide. A numeric column of a node
+  at least two wide reads a random projection of the whole node plus `column_noise_std` noise, so
+  its columns are correlated and none copies another; past the slots the nodes offer, columns
+  project drawn nodes that wide. A categorical node with parents samples its class at a
+  `node_class_temperature` (0.2 to 1) instead of 1. `TreeEdge(standardize=True)` splits its
+  batch-standardized input, and the prior's tree edges set it, so their split points no longer
+  miss an input of another scale. MLP edges reach 127 wide, tree edges
+  128 trees of depth up to 7, binned columns 50 categories, and the binned share runs past 0 and 1
+  so some tables bin no column or every one. A quadratic edge reads at most 20 distinct drawn
+  inputs, through `QuadraticEdge(inputs=...)`.
 - Fixes from the review before merging into `main`:
   - **Breaking:** a table without a time column may not hold a key into a table with one, since a
     time cut would leave its rows pointing at dropped events; give it a `time_column`.

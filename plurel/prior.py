@@ -77,6 +77,7 @@ ZERO_INFLATED = tuple(
     Mixture((Normal(0.0, 0.0), Exponential()), (share, 1.0 - share)) for share in (0.3, 0.7)
 )
 OUTLIERS = Mixture((Normal(), Normal(0.0, 8.0)), (0.97, 0.03))
+QUADRATIC_MAX_INPUTS = 20
 
 
 def _linear(prior, parent: str, d_in: int, d_out: int, rng: np.random.Generator) -> Edge:
@@ -110,7 +111,11 @@ def _tree(prior, parent: str, d_in: int, d_out: int, rng: np.random.Generator) -
     trees, depth = prior.tree_count.draw(rng), prior.tree_depth.draw(rng)
     splits = rng.integers(0, d_in, (trees, depth))
     return TreeEdge(
-        parent, splits, rng.normal(size=(trees, depth)), rng.normal(size=(trees, 2**depth, d_out))
+        parent,
+        splits,
+        rng.normal(size=(trees, depth)),
+        rng.normal(size=(trees, 2**depth, d_out)),
+        standardize=True,
     )
 
 
@@ -124,8 +129,10 @@ def _fourier(prior, parent: str, d_in: int, d_out: int, rng: np.random.Generator
 
 
 def _quadratic(prior, parent: str, d_in: int, d_out: int, rng: np.random.Generator) -> Edge:
-    scale = 1.0 / (np.sqrt(d_in) * (d_in + 1))
-    return QuadraticEdge(parent, rng.normal(0.0, scale, (d_out, d_in + 1, d_in + 1)))
+    inputs = np.sort(rng.permutation(d_in)[:QUADRATIC_MAX_INPUTS])
+    k = len(inputs)
+    scale = 1.0 / (np.sqrt(k) * (k + 1))
+    return QuadraticEdge(parent, rng.normal(0.0, scale, (d_out, k + 1, k + 1)), inputs)
 
 
 BUILDERS = {
@@ -171,10 +178,13 @@ class TablePrior:
             together.
         node_max_width: Widest a concat node may be; one whose parents' widths sum past it
             reduces them with sum instead. Concat widths compound through a DAG with several
-            paths (thousands at 16 nodes), and a quadratic edge holds width^3 numbers. None
-            leaves them unbounded.
+            paths (thousands at 16 nodes). None leaves them unbounded.
         node_categorical_share: Share of the nodes that are categorical, one-hot nodes.
         node_class_count: Classes of a categorical node, and levels of a lookup edge.
+        node_class_temperature: Softmax temperature of a categorical node with parents in its table
+            over its unit-scale scores: near zero takes the argmax, 1 is mostly noise. A categorical
+            root draws its class from the softmax of its bias, at 1, also when crossing edges reach
+            it.
         node_ops: Reduction over the edges of a numeric node with several parents.
         node_noise_shapes: Unit-scale shape of a numeric node's noise: normal, heavier-tailed
             (Laplace, Student-t) or skewed (a centred gamma); ``node_noise_std`` scales it.
@@ -199,11 +209,17 @@ class TablePrior:
         tree_count: Oblivious trees in a tree edge.
         tree_depth: Depth of each oblivious tree.
         fourier_frequency_count: Random Fourier features in a Fourier edge.
-        column_count: Observed columns besides the key, at most one per slot the nodes offer.
+        column_count: Observed columns besides the key. Each takes its own slot of the nodes while
+            slots are left, then a drawn numeric node at least two wide. A numeric column of a node
+            that wide reads a random projection of the whole node plus noise, so its columns are
+            correlated and none copies another.
+        column_noise_std: Standard deviation of the noise of a projected column, relative to its
+            standardized projection.
         column_marginals: Marginal a numeric column is rank-mapped onto; None keeps the latent,
             a mixture with a point mass gives a zero-inflated column, one with a wide component
             gives outliers.
-        column_binned_share: Share of the numeric columns that are binned into categories instead.
+        column_binned_share: Share of the numeric columns that are binned into categories instead;
+            past 0 or 1 it puts mass on tables with no binned column or only binned ones.
         column_bin_count: Categories of a binned column.
         column_missing_rate: Missing rate of a column that has missingness.
         column_missing_share: Share of the columns that have missingness.
@@ -213,7 +229,7 @@ class TablePrior:
             weekdays, a work week, evenings and weekends, or always on.
     """
 
-    node_count: Range = LogIntegersRange(3, 16)
+    node_count: Range = LogIntegersRange(2, 32)
     node_layouts: Choices = Choices(
         (
             RandomCauchy(),
@@ -228,10 +244,11 @@ class TablePrior:
             WattsStrogatz(2),
         )
     )
-    node_width: Range = LogIntegersRange(1, 4)
+    node_width: Range = LogIntegersRange(1, 8)
     node_max_width: int | None = 128
     node_categorical_share: Range = Range(0.0, 0.6)
     node_class_count: Range = IntegersRange(2, 10)
+    node_class_temperature: Range = LogRange(0.2, 1.0)
     node_ops: Choices = Choices(
         ("sum", "product", "max", "min", "logsumexp", "concat", "compound"),
         (6.0, 1.0, 1.0, 1.0, 1.0, 2.0, 1.0),
@@ -268,13 +285,14 @@ class TablePrior:
     series_cycle_scale: Range = Range(0.0, 1.0)
     series_rho: Range = Range(0.0, 0.9)
     series_noise_std: Range = LogRange(0.1, 1.0)
-    mlp_hidden_width: Range = LogIntegersRange(2, 16)
-    mlp_layer_count: Range = IntegersRange(1, 3)
+    mlp_hidden_width: Range = LogIntegersRange(1, 127)
+    mlp_layer_count: Range = LogIntegersRange(1, 3)
     mlp_weight_scale: Range = LogRange(0.1, 3.0)
-    tree_count: Range = LogIntegersRange(1, 8)
-    tree_depth: Range = IntegersRange(1, 4)
+    tree_count: Range = LogIntegersRange(1, 128)
+    tree_depth: Range = IntegersRange(1, 7)
     fourier_frequency_count: int = 16
-    column_count: Range = IntegersRange(3, 12)
+    column_count: Range = IntegersRange(2, 100)
+    column_noise_std: Range = LogRange(0.03, 0.5)
     column_marginals: Choices = Choices(
         (
             None,
@@ -293,8 +311,8 @@ class TablePrior:
         ),
         (3.0, 1.0, 1.0, 1.0, 1.0, 1.0, 0.7, 0.7, 0.7, 0.7, 0.7, 1.0, 1.0, 0.5),
     )
-    column_binned_share: Range = Range(0.0, 0.4)
-    column_bin_count: Range = IntegersRange(2, 10)
+    column_binned_share: Range = Range(-0.4, 1.1)
+    column_bin_count: Range = LogIntegersRange(2, 50)
     column_missing_rate: Range = Range(0.01, 0.1)
     column_missing_share: Range = Range(0.0, 0.6)
     column_missing_structured_share: Range = Range(0.0, 1.0)
@@ -343,15 +361,21 @@ class TablePrior:
         observed = rng.integers(1, n + 1)
         slots = self.slots(order[:observed], dims, categorical, rng)
         slots += self.slots(order[observed:], dims, categorical, rng)
-        for c in range(min(self.column_count.draw(rng), len(slots))):
-            i, slot = slots[c]
+        wide = [i for i in range(n) if not categorical[i] and dims[i] > 1]
+        for c in range(self.column_count.draw(rng)):
+            if c < len(slots):
+                i = slots[c]
+            elif wide:
+                i = int(rng.choice(wide))
+            else:
+                break
             missing, by = 0.0, None
             if rng.random() < self.column_missing_share.draw(rng):
                 missing = self.column_missing_rate.draw(rng)
                 if rng.random() < self.column_missing_structured_share.draw(rng):
                     nodes[f"m{c}"] = self.indicator(dims, rng)
                     by = f"m{c}"
-            columns[f"col{c}"] = self.column(i, slot, dims[i], categorical[i], missing, by, rng)
+            columns[f"col{c}"] = self.column(i, dims[i], categorical[i], missing, by, rng)
         if time:
             columns["time"] = Column(Node(noise=self.time_calendars.draw(rng)), "timestamp")
         return Table({**nodes, **columns}, time_column="time" if time else None)
@@ -369,7 +393,8 @@ class TablePrior:
         if categorical[i]:
             edges = tuple(self.edge(f"n{p}", dims[p], dims[i], True, rng) for p in sources)
             bias = tuple(rng.normal(0.0, 0.5, dims[i]))
-            return Node(edges, bias=bias, onehot=True, noise=Gumbel(), standardize=True)
+            noise = Gumbel(scale=self.node_class_temperature.draw(rng) if sources else 1.0)
+            return Node(edges, bias=bias, onehot=True, noise=noise, standardize=True)
         if not sources:
             series = time and rng.random() < self.root_series_share.draw(rng)
             noise = self.series(rng) if series else self.root_noise.draw(rng)
@@ -410,16 +435,15 @@ class TablePrior:
         dims: list[int],
         categorical: list[bool],
         rng: np.random.Generator,
-    ) -> list[tuple[int, int]]:
-        """What `nodes` offer to observe, shuffled: a categorical node whole, a numeric node by
-        slot. Columns take these in turn, each its own."""
-        slots = [(int(i), s) for i in nodes for s in range(1 if categorical[i] else dims[i])]
+    ) -> list[int]:
+        """What `nodes` offer to observe, shuffled: one slot per categorical node, one per
+        dimension of a numeric node. Columns take these in turn, each its own."""
+        slots = [int(i) for i in nodes for _ in range(1 if categorical[i] else dims[i])]
         return [slots[k] for k in rng.permutation(len(slots))]
 
     def column(
         self,
         i: int,
-        slot: int,
         dim: int,
         categorical: bool,
         missing: float,
@@ -431,7 +455,13 @@ class TablePrior:
             categories = tuple(f"c{k}" for k in range(dim))
             whole = Node(ReadEdge(f"n{i}", dim=dim), noise=None)
             return Column(whole, "categorical", categories=categories, **blanks)
-        node = Node(ReadEdge(f"n{i}", slot=slot), noise=None)
+        if dim > 1:
+            noise = Affine(self.node_noise_shapes.draw(rng), scale=self.column_noise_std.draw(rng))
+            node = Node(
+                MatrixEdge(f"n{i}", rng.normal(size=(dim, 1))), noise=noise, standardize=True
+            )
+        else:
+            node = Node(ReadEdge(f"n{i}"), noise=None)
         if rng.random() < self.column_binned_share.draw(rng):
             k = self.column_bin_count.draw(rng)
             probabilities = tuple(float(p) for p in rng.dirichlet(np.ones(k)))
