@@ -35,10 +35,10 @@ format), and the layout of `describe()` beyond being plain JSON-ready data.
 
 | Promise | Holds when | Checked by |
 |---|---|---|
-| **Exact**: byte-identical frames | the same PluRel commit, dependency versions and platform (operating system and processor); the same declarations, table names and keys; the same mechanism seed, data seed and row counts | `test/test_fingerprints.py` against sha256 digests stored per platform, on every CI run |
+| **Exact**: byte-identical frames | the same PluRel commit, dependency versions and platform (operating system and processor); the same declarations, table names and keys; the same mechanism seed, data seed and row counts | `test/test_fingerprints.py` against sha256 digests stored per platform: `darwin-arm64` on every CI run, Linux at each release |
 | **Exact**: a generator rebuilt from its seed | as above, without the data seed | the same test: a realized generator equals one realized again, and its draws repeat |
 | **Distributional**: the same mechanism, statistically | across platforms or dependency versions: the random streams are the same, but floating-point results of functions such as `exp`, `log` and matrix products may differ, and reach values that no marginal re-ranks | measured, not promised: the matrix below says which workloads still matched exactly |
-| **Not promised**: the same draws across PluRel commits | a commit may change how draws are made; it says so in its PR and updates the fingerprints | `pixi run fingerprints` rewrites this platform's; a failing test prints every platform's new digests in its CI log, ready to paste |
+| **Not promised**: the same draws across PluRel commits | a commit may change how draws are made; it says so in its PR and updates the `darwin-arm64` fingerprints | `pixi run fingerprints` rewrites this platform's; the Linux ones are rewritten at the next release (see below) |
 
 A table's draws follow its name, else its key in the schema, and every column, key and node draws
 from its own named stream, so adding a column moves no other column's draw. Row counts are part of
@@ -83,14 +83,21 @@ instruction set, so NumPy's level names the set; forcing either library past its
 bytes no key stores. Before this, the Linux fingerprint test passed or failed with the runner it
 landed on ([#155](https://github.com/stanford-star/plurel/pull/155)). CI logs the processor before the suite.
 
+**Linux digests are refreshed at releases.** Between releases most prior changes move draws, and
+the Linux digests can only come from GitHub's runners, at whichever level each lands on, so pull
+requests check `darwin-arm64` alone and Linux bytes are exact per release. Before a release, run
+the [`measure`](.github/workflows/measure.yml) workflow until both levels have drawn, write their
+digests into `test/fingerprints.json`, and tag: CI on a tag sets `PLUREL_RELEASE=1`, which checks
+every stored platform.
+
 ## Tested environments
 
 | Environment | Python and dependencies | Fingerprints | Suite |
 |---|---|---|---|
 | macOS 26.1, Apple M4 (osx-arm64), locally | pixi lock: Python 3.12.0, numpy 2.5.1, pandas 3.0.5, pyarrow 25.0.0, scipy 1.17.0, relbench 3.0.1 | match the `darwin-arm64` digests, which it wrote | passes |
 | GitHub Actions `macos-latest` (osx-arm64) | the same pixi lock | match the `darwin-arm64` digests written locally: exact across these two Apple silicon machines | passes |
-| GitHub Actions `ubuntu-latest` (linux-64) with AVX-512: AMD EPYC 9V45 and 9V74, Intel Xeon 6973P | the same pixi lock | match the `linux-x86_64-X86_V4` digests; 12 of 14 differ from `darwin-arm64` | passes |
-| GitHub Actions `ubuntu-latest` (linux-64) without: AMD EPYC 7763 | the same pixi lock | match the `linux-x86_64-X86_V3` digests, which differ from `X86_V4` in 6 of 14 by the last bits | passes |
+| GitHub Actions `ubuntu-latest` (linux-64) with AVX-512: AMD EPYC 9V45 and 9V74, Intel Xeon 6973P | the same pixi lock | match the `linux-x86_64-X86_V4` digests at the last release; 12 of 14 differ from `darwin-arm64` | passes |
+| GitHub Actions `ubuntu-latest` (linux-64) without: AMD EPYC 7763 | the same pixi lock | match the `linux-x86_64-X86_V3` digests at the last release, which differ from `X86_V4` in 6 of 14 by the last bits | passes |
 | GitHub Actions `ubuntu-latest`, wheel installed clean | Python 3.12 and 3.13, latest released dependencies | not checked: the smoke test and the recipes run, which promise no bytes | smoke and recipes pass |
 
 No other platform, Python version or dependency set is claimed. Windows is untested. On a platform
