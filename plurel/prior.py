@@ -345,7 +345,7 @@ class TablePrior:
         ("sum", "product", "max", "min", "logsumexp", "concat", "compound"),
         (6.0, 1.0, 1.0, 1.0, 1.0, 2.0, 1.0),
     )
-    node_noise_std: Range = LogRange(0.001, 0.5)
+    node_noise_std: Range = LogRange(0.001, 2.0)
     node_noise_shapes: Choices = Choices(
         (Normal(), Laplace(scale=0.7), StudentT(4.0, 0.7), Affine(Gamma(2.0), -2.0, 0.7)),
         (4.0, 1.0, 1.0, 1.0),

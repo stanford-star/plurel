@@ -9,6 +9,9 @@ here.
 
 PluRel v2 is under active development toward a v2-alpha release.
 
+- **Moves draws** of `TablePrior` and `SchemaPrior`: `node_noise_std` ranges from 0.001 to 2.0,
+  not 0.5, so a numeric node, missingness indicators included, keeps 20% to nearly all of its
+  variance from its parents, not 80% or more, and fewer columns are near-deterministic.
 - Linux fingerprints are checked and refreshed at releases, not on every pull request: exact
   bytes on Linux hold per release, on macOS per commit (see COMPATIBILITY.md).
 - **Moves draws** of `SchemaPrior`: affinity keys of event tables follow time. The child's
