@@ -44,7 +44,7 @@ from plurel.distributions import (
     Uniform,
 )
 from plurel.graph import Recorded, Summary
-from plurel.links import HSBMLink, Link, RandomLink, TreeLink
+from plurel.links import AffinityLink, HSBMLink, Link, NodeLink, RandomLink, TreeLink
 from plurel.prior import (
     Choices,
     IntegersRange,
@@ -63,6 +63,7 @@ __all__ = [
     "STRONG",
     "WEAK",
     "Affine",
+    "AffinityLink",
     "AutoRegressive",
     "Ball",
     "Beta",
@@ -90,6 +91,7 @@ __all__ = [
     "LogRange",
     "Mixture",
     "NegativeBinomial",
+    "NodeLink",
     "Noise",
     "Normal",
     "Numeric",

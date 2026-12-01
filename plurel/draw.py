@@ -11,7 +11,7 @@ import pandas as pd
 from plurel.columns import Column
 from plurel.declare import CODE, ForeignKey
 from plurel.graph import AGGREGATES, COMPLETE, Edge, Foreign, Node, Recorded, Summary
-from plurel.links import counted, distinct, joint_codes, matched, repeats
+from plurel.links import NodeLink, counted, distinct, joint_codes, matched, repeats
 from plurel.random import lane
 
 
@@ -207,6 +207,12 @@ class Run:
                     f' {dict(fk.match)}: pass unmatched="null" to {column!r} to leave them'
                     " pointing at nothing"
                 )
+        elif isinstance(fk.link, NodeLink):
+            child, parent = (
+                self.latents[table][fk.link.child],
+                self.latents[fk.parent][fk.link.parent],
+            )
+            drawn = fk.link.between(child, parent, stream)
         else:
             drawn = np.asarray(fk.link.sample(rows[table], rows[fk.parent], stream))
         if drawn.shape != (rows[table],) or not np.issubdtype(drawn.dtype, np.integer):

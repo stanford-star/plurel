@@ -30,7 +30,7 @@ from plurel.graph import (
     Summary,
     standardize,
 )
-from plurel.links import HSBMLink, RandomLink, TreeLink
+from plurel.links import AffinityLink, HSBMLink, RandomLink, TreeLink
 
 N = 300
 
@@ -656,6 +656,28 @@ def test_crossing_terms_join_a_standardized_signal():
     frames, latents = schema.sample_with_latents({"p": 50, "c": 400}, seed=1)
     read = latents["p"]["x"][frames["c"]["p_id"].to_numpy(dtype=int)]
     assert np.allclose(latents["c"]["y"], standardize(3.0 * read))
+
+
+def test_an_affinity_key_links_rows_by_their_nodes_and_never_in_a_cycle():
+    parent = Table(
+        {"id": PrimaryKey(), "u": Node(dim=2), "x": Node(MatrixEdge("u", np.ones((2, 1))))}
+    )
+    child = Table({"id": PrimaryKey(), "v": Node(dim=2), "y": Node(dim=1)})
+    key = (("c", "p_id", ForeignKey("p", AffinityLink("v", "u", strength=5.0))),)
+    schema = wired({"p": parent, "c": child}, key, {("c", "y"): LinearEdge(Foreign("p_id", "x"))})
+    assert schema.order.index(("c", Linked("p_id"))) > schema.order.index(("c", "v"))
+    frames, latents = schema.sample_with_latents({"p": 200, "c": 2000}, seed=0)
+    chosen = latents["p"]["u"][frames["c"]["p_id"].to_numpy(dtype=int)]
+    assert np.einsum("ij,ij->i", latents["c"]["v"], chosen).mean() > 1.0
+    with pytest.raises(ValueError, match="acyclic"):
+        wired(
+            {"p": parent, "c": child},
+            key,
+            {("c", "v"): MatrixEdge(Foreign("p_id", "u"), np.eye(2))},
+        )
+    for link in (AffinityLink("y", "u"), AffinityLink("v", "nothing")):
+        with pytest.raises(ValueError, match="equally wide"):
+            wired({"p": parent, "c": child}, (("c", "p_id", ForeignKey("p", link)),))
 
 
 def test_the_short_forms_mean_the_same_tables():

@@ -1,8 +1,9 @@
 import numpy as np
 import pytest
 
+import plurel.links as links
 from plurel.distributions import Pareto, Uniform
-from plurel.links import HSBMLink, Link, RandomLink, TreeLink, clusters
+from plurel.links import AffinityLink, HSBMLink, Link, NodeLink, RandomLink, TreeLink, clusters
 
 EXAMPLES = {
     "random": RandomLink(),
@@ -206,3 +207,35 @@ def test_affinities_can_vary_per_block_and_per_pair():
     assert (0.2 <= diagonal).all() and (diagonal <= 0.9).all() and len(set(diagonal)) == 3
     off = varied[~np.eye(3, dtype=bool)]
     assert off.min() > 0 and off.max() > 10 * off.min()
+
+
+def test_affinity_links_attach_children_to_compatible_parents(monkeypatch):
+    rng = np.random.default_rng(0)
+    child, parent = rng.normal(size=(3000, 3)), rng.normal(size=(300, 3))
+    picks = AffinityLink("a", "b", strength=4.0).between(child, parent, rng)
+    assert picks.dtype == np.int64 and picks.min() >= 0 and picks.max() < 300
+    assert isinstance(AffinityLink("a", "b"), NodeLink)
+    whole = AffinityLink("a", "b", 2.0).between(child, parent, np.random.default_rng(1))
+    monkeypatch.setattr(links, "AFFINITY_CELLS", 7 * 300)
+    chunked = AffinityLink("a", "b", 2.0).between(child, parent, np.random.default_rng(1))
+    assert np.array_equal(whole, chunked)
+    monkeypatch.setattr(links, "AFFINITY_CELLS", 1)
+    assert np.array_equal(
+        whole, AffinityLink("a", "b", 2.0).between(child, parent, np.random.default_rng(1))
+    )
+    alignment = np.einsum("ij,ij->i", child, parent[picks])
+    blind = AffinityLink("a", "b", strength=0.0).between(child, parent, rng)
+    assert alignment.mean() > 2.0 > 0.2 > abs(np.einsum("ij,ij->i", child, parent[blind]).mean())
+    assert np.bincount(blind, minlength=300).std() < 5
+    skewed = AffinityLink("a", "b", 1.0, popularity=Pareto(1.5), inactive=0.5)
+    degrees = np.bincount(skewed.between(child, parent, rng), minlength=300)
+    assert (degrees == 0).sum() >= 150 and degrees.max() > 5 * degrees[degrees > 0].mean()
+    assert AffinityLink("a", "b").between(child[:0], parent, rng).shape == (0,)
+    assert AffinityLink("a", "b").between(child[:0], parent[:0], rng).shape == (0,)
+    for bad in ({"strength": -1.0}, {"strength": np.inf}, {"inactive": 1.0}):
+        with pytest.raises(ValueError):
+            AffinityLink("a", "b", **bad)
+    with pytest.raises(ValueError, match="equally wide"):
+        AffinityLink("a", "b").between(child, parent[:, :2], rng)
+    with pytest.raises(ValueError, match="no parent rows"):
+        AffinityLink("a", "b").between(child, parent[:0], rng)

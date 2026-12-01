@@ -9,6 +9,16 @@ here.
 
 PluRel v2 is under active development toward a v2-alpha release.
 
+- **Moves draws** of `SchemaPrior`: keys link rows by latent compatibility. New link
+  `AffinityLink(child, parent, strength, popularity, inactive)`: each child row picks a parent with
+  log-odds `strength` times the dot product of its `child` node and the parent's `parent` node over
+  the root of their width, plus the parent's log popularity, as RDB-PFN's prior attaches rows, so a
+  key carries the signal of both nodes; links that read nodes follow the new `NodeLink` protocol.
+  `SchemaPrior` gains `link_affinity_share` (0.3 to 1) and
+  `link_affinity_strength` (1 to 4): on that share of the keys, a node reading a drawn root of the
+  child (no time series) is matched to one reading a drawn root of the parent; those roots and
+  nodes read nothing across keys, so a link never closes a cycle, while other tables may still
+  read them.
 - **Moves draws** of `TablePrior` and `SchemaPrior`: event tables drift. Half of the tables with a
   time column, when time series are on, get a `clock` root holding each row's place in time; a
   fifth to four fifths of their summing nodes, at least one, are shifted per period of time (2 to

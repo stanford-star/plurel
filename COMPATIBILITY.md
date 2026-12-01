@@ -12,7 +12,7 @@ that the [README](README.md) documents:
   `Real`, `PrimaryKey`, `ForeignKey`, `Counts`, `Recorded`, `Summary`, `ByLevel`, `Scaled`, `Shares`,
   `Noise`, `Range` and the named strengths `WEAK`, `STRONG`, `LOW`, `MEDIUM`, `HIGH`;
 - distributions and links: `Normal`, `Uniform`, `LogNormal`, `Exponential`, `Gamma` and the others
-  exported, `RandomLink`, `HSBMLink`, `TreeLink`, and the `Distribution` and `Link` protocols as
+  exported, `RandomLink`, `HSBMLink`, `AffinityLink`, `TreeLink`, and the `Distribution`, `Link` and `NodeLink` protocols as
   extension points;
 - random schemas: `SchemaPrior`, `TablePrior` and the `Choices` ranges;
 - databases: `create_database`, `write_database`, `read_database`, `split_timestamps`;
