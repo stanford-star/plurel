@@ -3,6 +3,7 @@ from dataclasses import replace
 import numpy as np
 import pytest
 
+import plurel.graph as graph
 from plurel.distributions import Gumbel, Mixture, Normal
 from plurel.graph import (
     REDUCTIONS,
@@ -16,8 +17,10 @@ from plurel.graph import (
     NearestEdge,
     Node,
     Power,
+    ProductEdge,
     QuadraticEdge,
     ReadEdge,
+    SoftClusterEdge,
     TreeEdge,
     apply_transform,
     bin_levels,
@@ -284,3 +287,41 @@ def test_rowwise_transforms_and_powers_act_per_row_within_bounds():
     assert (Power(2.0, signed=False)(x) >= 0).all()
     with pytest.raises(ValueError, match="exponent"):
         Power(0.0)
+
+
+def test_cluster_product_and_p_norm_nearest_edges_match_their_formulas(latents, monkeypatch):
+    h = latents["h"]
+    rng = np.random.default_rng(1)
+    centers, scales, mix = (
+        rng.normal(size=(4, 3)),
+        np.exp(rng.normal(size=4)),
+        rng.normal(size=(4, 2)),
+    )
+    distance = np.abs(h[:, None] - centers[None]).sum(-1)
+    logits = -np.log(scales) - (distance / scales) ** 1.5
+    expected = np.exp(logits - logits.max(1, keepdims=True))
+    expected = expected / expected.sum(1, keepdims=True) @ mix
+    np.testing.assert_allclose(
+        SoftClusterEdge("h", centers, scales, mix, p=1.0, q=1.5).apply(h), expected
+    )
+    product = ProductEdge("h", FOURIER, MatrixEdge("h", rng.normal(size=(3, FOURIER.dim))))
+    np.testing.assert_allclose(product.apply(h), FOURIER.apply(h) * product.second.apply(h))
+    values = rng.normal(size=(4, 2))
+    nearest = NearestEdge("h", centers, values, p=0.7)
+    index = (np.abs(h[:, None] - centers[None]) ** 0.7).sum(-1).argmin(1)
+    np.testing.assert_allclose(nearest.apply(h), values[index])
+    monkeypatch.setattr(graph, "DISTANCE_CELLS", 7 * centers.size)
+    np.testing.assert_allclose(nearest.apply(h), values[index])
+    np.testing.assert_allclose(
+        NearestEdge("h", centers).apply(h),
+        np.eye(4)[((h[:, None] - centers[None]) ** 2).sum(-1).argmin(1)],
+    )
+    for bad in (
+        lambda: ProductEdge("h", FOURIER, MatrixEdge("g", rng.normal(size=(3, FOURIER.dim)))),
+        lambda: SoftClusterEdge("h", centers, -scales, mix),
+        lambda: NearestEdge("h", centers, values[:2]),
+        lambda: NearestEdge("h", centers, values[:, 0]),
+        lambda: SoftClusterEdge("h", centers, scales, mix[:, 0]),
+    ):
+        with pytest.raises(ValueError):
+            bad()
