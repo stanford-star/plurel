@@ -9,6 +9,13 @@ here.
 
 PluRel v2 is under active development toward a v2-alpha release.
 
+- **Moves draws** of `TablePrior` and `SchemaPrior`: how nodes pass values on, from NVIDIA Kumo
+  Tabular's prior. Each numeric node multiplies its value by power-law `gains` per dimension at
+  unit total energy and by a `scale` from 0.1 to 10, so its dimensions reach its children unevenly.
+  A source node at least two wide is a `Ball` (uniform in the unit ball) one time in four, and
+  normal or uniform draws mixed across dimensions by a fixed matrix (`Correlated`) one time in four.
+  `Node` gains `gains` and `scale`, defaulting to no change; a distribution with `sample_rows`
+  draws a node's dimensions jointly.
 - **Moves draws** of `TablePrior` and `SchemaPrior`: four edge families from NVIDIA Kumo Tabular's
   prior. `cluster` is a `SoftClusterEdge`, a soft assignment to drawn centers mixed by Kumo
   weights; `discretize` maps the nearest of up to 255 centers, under a drawn p-norm, to a value

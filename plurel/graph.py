@@ -132,6 +132,8 @@ def _uniform(size: int) -> tuple[float, ...]:
 
 
 def _draw(distribution: Distribution, n: int, rng: np.random.Generator, dim: int) -> np.ndarray:
+    if hasattr(distribution, "sample_rows"):
+        return distribution.sample_rows(n, dim, rng)
     return np.stack([distribution.sample(n, rng) for _ in range(dim)], axis=1)
 
 
@@ -418,7 +420,9 @@ class Node:
     class from the softmax of the scores. With `standardize` the signal, the reduction plus
     any terms across keys, is standardized per dimension before noise and bias are added, so
     the noise is relative to a unit-scale signal; with `normal_scores` it is mapped by rank to
-    normal quantiles instead, so outliers cannot pin every row to one side of a threshold.
+    normal quantiles instead, so outliers cannot pin every row to one side of a threshold. `scale`,
+    and per dimension `gains`, multiply the signal plus noise before the bias, setting how strongly
+    each dimension reaches the children.
     """
 
     edges: Edge | tuple[Edge, ...] = ()
@@ -429,6 +433,8 @@ class Node:
     noise: Distribution | None = field(default_factory=Normal, kw_only=True)
     standardize: bool = field(default=False, kw_only=True)
     normal_scores: bool = field(default=False, kw_only=True)
+    gains: tuple[float, ...] | None = field(default=None, kw_only=True)
+    scale: float = field(default=1.0, kw_only=True)
 
     def __post_init__(self) -> None:
         if isinstance(self.edges, Edge):
@@ -456,6 +462,10 @@ class Node:
             raise ValueError("a one-hot node needs at least two classes")
         if self.standardize and self.normal_scores:
             raise ValueError("standardize or normal_scores, not both")
+        if self.gains is not None and (len(self.gains) != self.dim or min(self.gains) <= 0):
+            raise ValueError("one positive gain per dimension")
+        if not 0.0 < self.scale < np.inf:
+            raise ValueError("scale must be positive and finite")
 
     @property
     def local(self) -> tuple[Edge, ...]:
@@ -488,7 +498,9 @@ class Node:
             signal = standardize(signal)
         if self.normal_scores:
             signal = normal_scores(signal)
-        value = signal + exogenous
+        value = (signal + exogenous) * self.scale
+        if self.gains is not None:
+            value = value * np.asarray(self.gains)
         if self.bias is not None:
             value = value + np.asarray(self.bias)
         return np.eye(self.dim)[value.argmax(1)] if self.onehot else value

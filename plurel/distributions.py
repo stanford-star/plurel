@@ -220,6 +220,42 @@ class Mixture:
 
 
 @dataclass(frozen=True)
+class Ball:
+    """Uniform in the unit ball: a node's dimensions are drawn jointly, one point per row."""
+
+    def sample(self, n: int, rng: np.random.Generator) -> np.ndarray:
+        return self.sample_rows(n, 1, rng)[:, 0]
+
+    def sample_rows(self, n: int, dim: int, rng: np.random.Generator) -> np.ndarray:
+        direction = rng.standard_normal((n, dim))
+        direction /= np.linalg.norm(direction, axis=1, keepdims=True)
+        return rng.random((n, 1)) ** (1.0 / dim) * direction
+
+
+@dataclass(frozen=True)
+class Correlated:
+    """Independent draws of `base` per dimension, mixed across a node's dimensions by `mixing`."""
+
+    base: Distribution
+    mixing: np.ndarray
+
+    def __post_init__(self) -> None:
+        if not isinstance(self.mixing, np.ndarray) or not np.isfinite(self.mixing).all():
+            raise ValueError("mixing must be a finite array")
+        if self.mixing.ndim != 2 or self.mixing.shape[0] != self.mixing.shape[1]:
+            raise ValueError("mixing must be a square matrix, one row per dimension")
+
+    def sample(self, n: int, rng: np.random.Generator) -> np.ndarray:
+        return self.sample_rows(n, 1, rng)[:, 0]
+
+    def sample_rows(self, n: int, dim: int, rng: np.random.Generator) -> np.ndarray:
+        if len(self.mixing) != dim:
+            raise ValueError(f"mixing is for {len(self.mixing)} dimensions, not {dim}")
+        draws = np.stack([self.base.sample(n, rng) for _ in range(dim)], axis=1)
+        return draws @ self.mixing.T
+
+
+@dataclass(frozen=True)
 class Trend:
     alpha: float = 1.0
     scale: float = 1.0

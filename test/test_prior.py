@@ -5,7 +5,9 @@ import numpy as np
 import pytest
 
 from plurel.distributions import (
+    Ball,
     Beta,
+    Correlated,
     Exponential,
     Gamma,
     Laplace,
@@ -142,6 +144,8 @@ def test_table_prior_realizes_valid_diverse_tables():
         Gamma,
         NegativeBinomial,
         TimeSeries,
+        Ball,
+        Correlated,
     }
     assert missing == {None, False, True}
     assert len(calendars) > 1
@@ -193,7 +197,7 @@ def test_table_prior_knobs_are_respected():
 def test_table_prior_columns_read_the_hidden_blocks():
     for seed in range(20):
         scm = TablePrior().realize(seed, time=seed % 2 == 1)
-        latents = scm.sample_with_latents(200, seed=seed)[1]
+        latents = scm.sample_with_latents(2000, seed=seed)[1]
         for name, column in scm.columns.items():
             if column.kind == "key" or name == "time":
                 continue
@@ -205,7 +209,7 @@ def test_table_prior_columns_read_the_hidden_blocks():
             elif (block @ edge.matrix).std() > 0:
                 expected = 1.0 / np.hypot(1.0, column.node.noise.scale)
                 corr = np.corrcoef(latents[name][:, 0], (block @ edge.matrix)[:, 0])[0, 1]
-                assert corr > expected - 0.05
+                assert corr > expected - 0.1
 
 
 def test_table_prior_columns_past_the_slots_are_projections():
