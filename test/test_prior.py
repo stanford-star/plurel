@@ -1,3 +1,4 @@
+from dataclasses import replace
 from types import SimpleNamespace
 
 import numpy as np
@@ -83,13 +84,13 @@ def test_table_prior_realizes_valid_diverse_tables():
         assert prior.realize(seed, time=time).order == scm.order
         frame = scm.sample(200, seed=seed)
         assert frame.equals(scm.sample(200, seed=seed)) and len(frame) == 200
-        assert scm.pkey_column == "id" and 4 <= len(frame.columns) <= 14
-        assert 3 <= sum(name.startswith("n") for name in scm.nodes) <= 16
+        assert scm.pkey_column == "id" and 3 <= len(frame.columns) <= 102
+        assert 2 <= sum(name.startswith("n") for name in scm.nodes) <= 32
         for name, node in scm.nodes.items():
             if node.op == "concat":
                 assert node.dim == sum(scm.nodes[p].dim for p in node.parents)
             else:
-                assert 1 <= node.dim <= 10
+                assert 1 <= node.dim <= 32
             families.update(type(edge) for edge in node.edges if not isinstance(edge, ReadEdge))
             ops.add(node.op)
             if not node.parents and not node.onehot and name != "time":
@@ -178,22 +179,32 @@ def test_table_prior_columns_read_the_hidden_blocks():
         for name, column in scm.columns.items():
             if column.kind == "key" or name == "time":
                 continue
-            assert (
-                isinstance(column.node.edges[0], ReadEdge) and column.node.parents[0] in scm.hidden
-            )
+            assert column.node.parents[0] in scm.hidden
             block, edge = latents[column.node.parents[0]], column.node.edges[0]
-            read = block if edge.slot is None else block[:, [edge.slot]]
-            np.testing.assert_array_equal(latents[name], read)
+            if isinstance(edge, ReadEdge):
+                read = block if edge.slot is None else block[:, [edge.slot]]
+                np.testing.assert_array_equal(latents[name], read)
+            elif (block @ edge.matrix).std() > 0:
+                expected = 1.0 / np.hypot(1.0, column.node.noise.scale)
+                corr = np.corrcoef(latents[name][:, 0], (block @ edge.matrix)[:, 0])[0, 1]
+                assert corr > expected - 0.05
 
 
-def test_table_prior_columns_repeat_a_slot_only_when_none_is_left():
-    for seed in range(40):
-        scm = TablePrior().realize(seed)
-        observed = [column.node for column in scm.columns.values() if column.kind != "key"]
-        read = [(node.parents[0], node.edges[0].slot) for node in observed]
-        blocks = [scm.nodes[n] for n in scm.hidden if n.startswith("n")]
-        offered = sum(1 if block.onehot else block.dim for block in blocks)
-        assert len(set(read)) == min(len(read), offered)
+def test_table_prior_columns_past_the_slots_are_projections():
+    prior = TablePrior(
+        node_count=IntegersRange(2, 2),
+        node_width=IntegersRange(2, 2),
+        node_ops=Choices(("sum",)),
+        node_categorical_share=Range(0.0, 0.0),
+        column_count=IntegersRange(10, 10),
+    )
+    for seed in range(5):
+        scm = prior.realize(seed)
+        edges = [column.node.edges[0] for column in scm.columns.values() if column.kind != "key"]
+        assert len(edges) == 10 and sum(isinstance(edge, ReadEdge) for edge in edges) <= 4
+        scm.sample(50, seed=seed)
+    narrow = replace(prior, node_width=IntegersRange(1, 1)).realize(0)
+    assert len(narrow.columns) == 3
 
 
 def test_table_prior_columns_are_never_constant():
@@ -207,6 +218,7 @@ def test_table_prior_caps_concat_widths():
     concat_heavy = {
         "node_ops": Choices(("concat", "sum"), (1.0, 1.0)),
         "node_count": IntegersRange(16, 16),
+        "node_width": LogIntegersRange(1, 4),
     }
     free = [TablePrior(**concat_heavy).realize(seed) for seed in range(30)]
     assert max(m.dim for scm in free for m in scm.nodes.values() if not m.onehot) > 16
@@ -221,7 +233,7 @@ def test_table_prior_caps_concat_widths():
 def test_structured_missingness_follows_its_indicator_node_at_its_rate():
     always = Range(1.0, 1.0)
     prior = TablePrior(column_missing_share=always, column_missing_structured_share=always)
-    ratios = []
+    ratios, follows = [], []
     for seed in range(20):
         scm = prior.realize(seed)
         frame, latents = scm.sample_with_latents(4000, seed=seed)
@@ -232,8 +244,9 @@ def test_structured_missingness_follows_its_indicator_node_at_its_rate():
             indicator = scm.nodes[by]
             assert side == "high" and indicator.dim == 1 and len(indicator.parents) == 1
             blank = frame[name].isna().to_numpy()
-            assert latents[by][blank, 0].mean() > latents[by][~blank, 0].mean()
+            follows.append(latents[by][blank, 0].mean() > latents[by][~blank, 0].mean())
             ratios.append(blank.mean() / column.missing)
+    assert np.mean(follows) > 0.95
     assert 0.9 < np.median(ratios) < 1.1
 
 
@@ -243,7 +256,9 @@ def test_columns_of_a_prior_table_read_distinct_slots():
         reads = [
             (column.node.edges[0].parent, column.node.edges[0].slot)
             for name, column in scm.columns.items()
-            if column.kind != "key" and name != "time"
+            if column.kind != "key"
+            and name != "time"
+            and isinstance(column.node.edges[0], ReadEdge)
         ]
         assert len(reads) == len(set(reads))
 

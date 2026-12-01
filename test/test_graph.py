@@ -1,3 +1,5 @@
+from dataclasses import replace
+
 import numpy as np
 import pytest
 
@@ -199,6 +201,9 @@ def test_tree_edge_averages_oblivious_tree_leaves(latents):
         index = sum((h[:, d] > p).astype(int) << k for k, (d, p) in enumerate(zip(dims, points)))
         expected += TREE.leaves[tree, index]
     np.testing.assert_allclose(TREE.apply(h), expected / 2)
+    scaled = replace(TREE, standardize=True)
+    np.testing.assert_allclose(scaled.apply(h), TREE.apply(standardize(h)))
+    np.testing.assert_allclose(scaled.apply(h * 0.01 + 5.0), scaled.apply(h))
 
 
 def test_fourier_and_quadratic_edges_match_their_formulas(latents):
@@ -208,6 +213,16 @@ def test_fourier_and_quadratic_edges_match_their_formulas(latents):
     ones = np.concatenate([h, np.ones((N, 1))], axis=1)
     expected = np.stack([np.einsum("ni,ij,nj->n", ones, a, ones) for a in QUADRATIC.tensor], axis=1)
     np.testing.assert_allclose(QUADRATIC.apply(h), expected)
+    kept = np.ix_(range(2), [0, 2, 3], [0, 2, 3])
+    subset = QuadraticEdge("h", QUADRATIC.tensor[kept], np.array([0, 2]))
+    np.testing.assert_allclose(
+        subset.apply(h), QuadraticEdge("h", QUADRATIC.tensor[kept]).apply(h[:, [0, 2]])
+    )
+    with pytest.raises(ValueError, match="one tensor row per input"):
+        QuadraticEdge("h", QUADRATIC.tensor, np.array([0]))
+    for bad in ([0, 0, 1], [-1, 0, 1]):
+        with pytest.raises(ValueError, match="distinct non-negative"):
+            QuadraticEdge("h", QUADRATIC.tensor, np.array(bad))
 
 
 def test_standardize_gives_a_unit_scale_signal_that_crossing_terms_join():

@@ -211,9 +211,12 @@ class MLPEdge(Edge):
 
 @dataclass(frozen=True)
 class TreeEdge(Edge):
+    """Oblivious trees averaged; with `standardize` they split the batch-standardized input."""
+
     split_dims: np.ndarray
     split_points: np.ndarray
     leaves: np.ndarray
+    standardize: bool = field(default=False, kw_only=True)
 
     def __post_init__(self) -> None:
         trees, depth = self.split_dims.shape
@@ -225,6 +228,7 @@ class TreeEdge(Edge):
         return self.leaves.shape[2]
 
     def apply(self, x: np.ndarray) -> np.ndarray:
+        x = standardize(x) if self.standardize else x
         trees, depth = self.split_dims.shape
         out = np.zeros((len(x), self.dim))
         for tree in range(trees):
@@ -258,16 +262,24 @@ class FourierEdge(Edge):
 @dataclass(frozen=True)
 class QuadraticEdge(Edge):
     tensor: np.ndarray
+    inputs: np.ndarray | None = None
 
     def __post_init__(self) -> None:
         if self.tensor.ndim != 3 or self.tensor.shape[1] != self.tensor.shape[2]:
             raise ValueError("tensor must be (dim, features + 1, features + 1)")
+        if self.inputs is not None and len(self.inputs) + 1 != self.tensor.shape[1]:
+            raise ValueError("one tensor row per input, plus one for the bias")
+        if self.inputs is not None and (
+            min(self.inputs, default=0) < 0 or len(set(self.inputs.tolist())) < len(self.inputs)
+        ):
+            raise ValueError("inputs must be distinct non-negative indices")
 
     @property
     def dim(self) -> int:
         return self.tensor.shape[0]
 
     def apply(self, x: np.ndarray) -> np.ndarray:
+        x = x if self.inputs is None else x[:, self.inputs]
         x = np.concatenate([x, np.ones((len(x), 1))], axis=1)
         tensor = self.tensor.transpose(1, 0, 2).reshape(x.shape[1], -1)
         out = np.empty((len(x), self.dim))

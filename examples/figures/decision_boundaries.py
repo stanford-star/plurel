@@ -6,8 +6,9 @@ causes are held on a grid over their 2-98% quantiles and every other source node
 the map is the mechanism's own boundary, not a fitted classifier; each cell shows the class drawn
 most often over several data seeds. A categorical source is held at its most common level instead
 of a median. Pairs are searched on a coarse grid and drawn on a fine one, and the six largest
-classes of each map get colours, the rest a neutral grey. Needs matplotlib; takes about a minute
-for the default eight seeds, and PLUREL_QUICK=1 draws one table on the coarse grid."""
+classes of each map get colours, the rest a neutral grey. Table seeds are scanned from 0 until
+enough maps are clear, so the figure follows the prior as it changes. Needs matplotlib; takes about
+a minute for the default eight maps, and PLUREL_QUICK=1 draws one table on the coarse grid."""
 
 import argparse
 import itertools
@@ -30,6 +31,7 @@ OTHER = "#c9c9c4"
 QUICK = os.environ.get("PLUREL_QUICK") == "1"
 SEARCH = (120, 15)
 DRAW = SEARCH if QUICK else (300, 25)
+MAX_SEED = 500
 
 
 def majority(labels: np.ndarray, size: int) -> np.ndarray:
@@ -117,15 +119,15 @@ def image(labels: np.ndarray, tint: float = 0.22) -> np.ndarray:
 
 
 parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
-SEEDS = [102] if QUICK else [45, 102, 225, 115, 47, 87, 123, 262]
-parser.add_argument("--seeds", type=int, nargs="+", default=SEEDS)
+parser.add_argument("--count", type=int, default=1 if QUICK else 8)
 parser.add_argument("--out", default="decision_boundaries.png")
 args = parser.parse_args()
 
 with threadpool_limits(1):
-    maps = [m for m in map(boundary, args.seeds) if m is not None]
-if not maps:
-    raise ValueError(f"no table among seeds {args.seeds} has a clear boundary")
+    found = (m for m in map(boundary, range(MAX_SEED)) if m is not None)
+    maps = list(itertools.islice(found, args.count))
+if len(maps) < args.count:
+    raise ValueError(f"only {len(maps)} tables among seeds below {MAX_SEED} have a clear boundary")
 cols = min(4, len(maps))
 rows = -(-len(maps) // cols)
 fig, axes = plt.subplots(rows, cols, figsize=(3 * cols, 3 * rows), facecolor=SURFACE, squeeze=False)
@@ -135,4 +137,4 @@ for ax, labels in zip(axes.flat, maps):
     ax.imshow(image(labels), origin="lower", interpolation="nearest")
 fig.subplots_adjust(left=0.01, right=0.99, top=0.99, bottom=0.01, wspace=0.04, hspace=0.04)
 fig.savefig(args.out, dpi=220, facecolor=SURFACE)
-print(f"{len(maps)} of {len(args.seeds)} tables drawn to {args.out}")
+print(f"{len(maps)} tables drawn to {args.out}")
