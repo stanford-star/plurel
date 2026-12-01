@@ -9,6 +9,10 @@ here.
 
 PluRel v2 is under active development toward a v2-alpha release.
 
+- **Moves draws** of `TablePrior` and `SchemaPrior`: a categorical node maps its scores to normal
+  quantiles by rank (`Node(normal_scores=True)`) before its bias and noise, instead of
+  standardizing them, so a few outlying rows can no longer pin every other row to one class and
+  leave its column constant. `normal_scores` defaults to off.
 - **Moves draws** of `TablePrior` and `SchemaPrior`: wider tables whose columns predict each other.
   `TablePrior` draws 2 to 100 columns over 2 to 32 nodes up to 8 wide. A numeric column of a node
   at least two wide reads a random projection of the whole node plus `column_noise_std` noise, so

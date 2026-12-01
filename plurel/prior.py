@@ -394,7 +394,7 @@ class TablePrior:
             edges = tuple(self.edge(f"n{p}", dims[p], dims[i], True, rng) for p in sources)
             bias = tuple(rng.normal(0.0, 0.5, dims[i]))
             noise = Gumbel(scale=self.node_class_temperature.draw(rng) if sources else 1.0)
-            return Node(edges, bias=bias, onehot=True, noise=noise, standardize=True)
+            return Node(edges, bias=bias, onehot=True, noise=noise, normal_scores=True)
         if not sources:
             series = time and rng.random() < self.root_series_share.draw(rng)
             noise = self.series(rng) if series else self.root_noise.draw(rng)

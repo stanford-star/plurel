@@ -3,6 +3,8 @@ from dataclasses import dataclass, field, replace
 from functools import reduce
 
 import numpy as np
+from scipy.special import ndtri
+from scipy.stats import rankdata
 
 from plurel.distributions import Distribution, Normal
 
@@ -43,6 +45,13 @@ REDUCTIONS: dict[str, Callable[[list[np.ndarray]], np.ndarray]] = {
 
 def apply_transform(transform: Function, x: np.ndarray) -> np.ndarray:
     return transform(x) if callable(transform) else TRANSFORMS[transform](x)
+
+
+def normal_scores(x: np.ndarray) -> np.ndarray:
+    """Normal quantiles of each column's average ranks; a constant column is zero."""
+    if not len(x):
+        return x
+    return ndtri((rankdata(x, axis=0) - 0.5) / len(x))
 
 
 def standardize(x: np.ndarray) -> np.ndarray:
@@ -301,7 +310,8 @@ class Node:
     the node emits the one-hot argmax of its scores; with Gumbel noise that samples the
     class from the softmax of the scores. With `standardize` the signal, the reduction plus
     any terms across keys, is standardized per dimension before noise and bias are added, so
-    the noise is relative to a unit-scale signal.
+    the noise is relative to a unit-scale signal; with `normal_scores` it is mapped by rank to
+    normal quantiles instead, so outliers cannot pin every row to one side of a threshold.
     """
 
     edges: Edge | tuple[Edge, ...] = ()
@@ -311,6 +321,7 @@ class Node:
     dim: int | None = None
     noise: Distribution | None = field(default_factory=Normal, kw_only=True)
     standardize: bool = field(default=False, kw_only=True)
+    normal_scores: bool = field(default=False, kw_only=True)
 
     def __post_init__(self) -> None:
         if isinstance(self.edges, Edge):
@@ -336,6 +347,8 @@ class Node:
             raise ValueError("one bias per dimension")
         if self.onehot and self.dim < 2:
             raise ValueError("a one-hot node needs at least two classes")
+        if self.standardize and self.normal_scores:
+            raise ValueError("standardize or normal_scores, not both")
 
     @property
     def local(self) -> tuple[Edge, ...]:
@@ -366,6 +379,8 @@ class Node:
             signal = signal + across
         if self.standardize:
             signal = standardize(signal)
+        if self.normal_scores:
+            signal = normal_scores(signal)
         value = signal + exogenous
         if self.bias is not None:
             value = value + np.asarray(self.bias)
