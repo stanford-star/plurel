@@ -89,6 +89,10 @@ HIGH_CARDINALITY_SHARE = 0.1
 HIGH_CARDINALITY = LogIntegersRange(200, 2000)
 ZIPF_EXPONENT = Range(0.5, 1.5)
 SPARSE_TABLE_SHARE = 0.05
+GROUPED_SHARE = 0.25
+GROUP_COUNT = LogIntegersRange(5, 500)
+GROUP_REACH = Range(0.2, 0.8)
+GROUP_EFFECT = LogRange(0.3, 2.0)
 SPARSE_COLUMN_SHARE = Range(0.5, 0.8)
 SPARSE_OBSERVED = LogRange(0.01, 0.1)
 QUADRATIC_MAX_INPUTS = 20
@@ -296,7 +300,8 @@ class TablePrior:
             a mixture with a point mass gives a zero-inflated column, one with a wide component
             gives outliers, and a `Grid` gives a coarse column of a few ordered levels.
         column_binned_share: Share of the numeric columns that are binned into categories instead;
-            past 0 or 1 it puts mass on tables with no binned column or only binned ones.
+            past 0 or 1 it puts mass on tables with no binned column or only binned ones. While
+            positive, a quarter of the tables also get a `group` column, besides `column_count`.
         column_bin_count: Categories of a binned column; one in ten binned columns has 200 to
             2,000 categories of Zipf-like shares instead. Three times in four, the first binned
             column of a node feeds its bin back: the node's children read each row's bin, as its
@@ -486,6 +491,8 @@ class TablePrior:
         for name, node in nodes.items():
             if name[0] in "nm" and any(edge.parent in feedback for edge in node.edges):
                 nodes[name] = replace(node, edges=tuple(_reparent(e, feedback) for e in node.edges))
+        if self.column_binned_share.high > 0 and rng.random() < GROUPED_SHARE:
+            columns["group"] = self.group(nodes, rng)
         if time:
             columns["time"] = Column(Node(noise=self.time_calendars.draw(rng)), "timestamp")
         return Table({**nodes, **columns}, time_column="time" if time else None)
@@ -513,6 +520,29 @@ class TablePrior:
         edges = tuple(self.edge(f"n{p}", dims[p], w, False, rng) for p, w in zip(sources, widths))
         noise = Affine(self.node_noise_shapes.draw(rng), scale=self.node_noise_std.draw(rng))
         return Node(edges, op, noise=noise, standardize=True, **self.reach(dims[i], rng))
+
+    def group(self, nodes: dict[str, Node], rng: np.random.Generator) -> Column:
+        """Make the table grouped: a group root whose levels a `group` column records, with Zipf-like
+        group sizes, and a share of the summing nodes, at least one, shifted by a random effect per group."""
+        k = GROUP_COUNT.draw(rng)
+        sizes = np.arange(1, k + 1) ** -ZIPF_EXPONENT.draw(rng)
+        probabilities = tuple(float(p) for p in rng.permutation(sizes / sizes.sum()))
+        nodes["g"] = Node(dim=1, standardize=True)
+        reach, effect = GROUP_REACH.draw(rng), GROUP_EFFECT.draw(rng)
+        summing = [name for name, node in nodes.items() if name[0] == "n" and node.op == "sum"]
+        summing = [name for name in summing if nodes[name].edges] or summing
+        shifted = [name for name in summing if rng.random() < reach] or [str(rng.choice(summing))]
+        for name in shifted:
+            shifts = rng.normal(0.0, effect, (k, nodes[name].dim))
+            edge = QuantileEdge("g", probabilities, shifts)
+            nodes[name] = replace(nodes[name], edges=nodes[name].edges + (edge,))
+        categories = tuple(f"g{j}" for j in range(k))
+        return Column(
+            Node(ReadEdge("g"), noise=None),
+            "categorical",
+            categories=categories,
+            probabilities=probabilities,
+        )
 
     def feedback(
         self,
