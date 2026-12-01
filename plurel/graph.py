@@ -251,6 +251,28 @@ class NearestEdge(Edge):
 
 
 @dataclass(frozen=True)
+class QuantileEdge(Edge):
+    """Each row's level among its parent's own quantiles at the cumulative shares, which is how
+    a binned column codes the same latent, as that level's row of `values`."""
+
+    probabilities: tuple[float, ...]
+    values: np.ndarray
+
+    def __post_init__(self) -> None:
+        if not isinstance(self.values, np.ndarray) or self.values.ndim != 2:
+            raise ValueError("values must be a matrix, one row per level")
+        _check_probabilities(self.probabilities, len(self.values))
+
+    @property
+    def dim(self) -> int:
+        return self.values.shape[1]
+
+    def apply(self, x: np.ndarray) -> np.ndarray:
+        latent = x[:, 0]
+        return self.values[bin_levels(latent, level_edges(latent, self.probabilities))]
+
+
+@dataclass(frozen=True)
 class SoftClusterEdge(Edge):
     """Soft assignment to centers, softmax of -log(scale) - (p-distance / scale)^q, mixed by weights."""
 

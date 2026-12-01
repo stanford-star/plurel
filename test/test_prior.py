@@ -32,6 +32,7 @@ from plurel.graph import (
     NearestEdge,
     ProductEdge,
     QuadraticEdge,
+    QuantileEdge,
     ReadEdge,
     SoftClusterEdge,
     Summary,
@@ -98,7 +99,9 @@ def test_table_prior_realizes_valid_diverse_tables():
         for name, node in scm.nodes.items():
             if node.op == "concat":
                 assert node.dim == sum(scm.nodes[p].dim for p in node.parents)
-            else:
+            elif name[0] == "f":
+                assert node.dim == scm.nodes[scm.nodes[node.parents[0]].parents[0]].dim
+            elif name[0] != "s":
                 assert 1 <= node.dim <= 32
             families.update(type(edge) for edge in node.edges if not isinstance(edge, ReadEdge))
             ops.add(node.op)
@@ -127,6 +130,7 @@ def test_table_prior_realizes_valid_diverse_tables():
         QuadraticEdge,
         SoftClusterEdge,
         ProductEdge,
+        QuantileEdge,
     }
     assert kinds == {"key", "numeric", "categorical", "timestamp"}
     assert ops == set(REDUCTIONS)
@@ -385,6 +389,7 @@ def test_schema_prior_realizes_databases_that_influence_each_other_both_ways():
                 seen.add("aggregate" if (fk.table, fk.column) in summarized_keys else "silent key")
         for (table, name), edges in schema.crossings.items():
             scm = schema.tables[table]
+            assert name[0] in "nm" and name[1:].isdigit()
             for tail in (edge.parent for edge in edges):
                 if isinstance(tail, Summary):
                     seen.add("aggregate")
@@ -455,3 +460,22 @@ def test_schema_prior_edge_cases():
         schema.sample(tiny.rows(schema, seed), seed=seed)
     with pytest.raises(ValueError, match="clusters"):
         SchemaPrior(entity_row_count=IntegersRange(5, 10), activity_row_count=IntegersRange(5, 10))
+
+
+def test_binned_columns_feed_their_bins_back_to_the_children():
+    seen = 0
+    for seed in range(30):
+        scm = TablePrior(column_binned_share=Range(1.0, 1.0)).realize(seed)
+        frame, latents = scm.sample_with_latents(600, seed=seed)
+        for name, node in scm.nodes.items():
+            if not name.startswith("f"):
+                continue
+            column, source = scm.columns[f"col{name[1:]}"], f"s{name[1:]}"
+            assert node.parents == (source,) and column.node.parents == (source,)
+            codes = column.codes(latents[f"col{name[1:]}"])
+            levels = np.unique(latents[name], axis=0, return_inverse=True)[1].ravel()
+            assert len({(a, b) for a, b in zip(codes, levels)}) == len(set(codes))
+            moved = scm.nodes[source].parents[0]
+            assert not any(moved in other.parents for n, other in scm.nodes.items() if n[0] in "nm")
+            seen += 1
+    assert seen > 40

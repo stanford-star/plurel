@@ -134,10 +134,10 @@ def drawn(described: dict) -> dict[str, list]:
     """The parameters a generator drew: linear weights, the scaled noise of numeric nodes with
     local causes, the exogenous noise of local sources (which crossing edges may still feed), the
     marginals of numeric columns and the calendars of time columns. Categorical nodes, whose noise
-    is always Gumbel, are left out."""
+    is always Gumbel, and noiseless helper nodes are left out."""
     found = {kind: [] for kind in ("weights", "scales", "noises", "sources")}
     for _, _, column in entries(described, "hidden"):
-        if column["noise"]["type"] == "Gumbel":
+        if column["noise"] is None or column["noise"]["type"] == "Gumbel":
             continue
         found["weights"] += [cause["weight"] for cause in column["causes"] if "weight" in cause]
         if column["noise"]["type"] == "Affine":
