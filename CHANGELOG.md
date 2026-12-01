@@ -9,6 +9,10 @@ here.
 
 PluRel v2 is under active development toward a v2-alpha release.
 
+- **Moves draws** of `SchemaPrior`: affinity keys of event tables follow time. The child's
+  affinity node of an event table reads a `clock` root, each row's place in time (the drifting
+  table's own, or a new one), besides its drawn root, so the parents its rows pick change over time
+  by the parents' latents: each parent gets an activity curve that its columns predict.
 - **Moves draws** of `SchemaPrior`: keys link rows by latent compatibility. New link
   `AffinityLink(child, parent, strength, popularity, inactive)`: each child row picks a parent with
   log-odds `strength` times the dot product of its `child` node and the parent's `parent` node over

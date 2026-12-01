@@ -870,13 +870,15 @@ class SchemaPrior:
                 width = priors[name].node_width.draw(rng)
                 ends = (name, f"a_{column}"), (fk.parent, f"a_{name}_{column}")
                 for (table, node), anchor in zip(ends, pair):
-                    edge = priors[table].edge(
-                        anchor, tables[table].nodes[anchor].dim, width, False, rng
+                    entries = {"clock": Node(dim=1, noise=CLOCK)} if table not in static else {}
+                    entries = {**entries, **tables[table].table}
+                    sources = (anchor, *(["clock"] if table not in static else []))
+                    edges = tuple(
+                        priors[table].edge(s, entries[s].dim, width, False, rng) for s in sources
                     )
-                    guarded[table] |= {anchor, node}
-                    tables[table] = tables[table].like(
-                        {**tables[table].table, node: Node(edge, noise=None, standardize=True)}
-                    )
+                    guarded[table] |= {*sources, node}
+                    entries[node] = Node(edges, noise=None, standardize=True)
+                    tables[table] = tables[table].like(entries)
                 keys[name][column] = replace(fk, link=self.affinity(ends[0][1], ends[1][1], rng))
         joined = [(name, column, fk) for name in names for column, fk in keys[name].items()]
         crossings: dict[str, dict[str, tuple[Edge, ...]]] = {name: {} for name in names}
