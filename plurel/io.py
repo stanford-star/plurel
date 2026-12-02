@@ -224,9 +224,9 @@ def read_database(path: str | Path) -> Database:
 def split_timestamps(
     db: Database, val_share: float = 0.1, test_share: float = 0.1
 ) -> tuple[pd.Timestamp, pd.Timestamp]:
-    """The days from which `val_share` then `test_share` of the timestamped rows are left, each the
-    midnight before its quantile, so the manifest records them as dates."""
-    if min(val_share, test_share) <= 0.0 or val_share + test_share >= 1.0:
+    """Increasing midnights, each split non-empty, leaving closest to `val_share + test_share` then
+    `test_share` of the timestamped rows."""
+    if not (val_share > 0.0 and test_share > 0.0 and val_share + test_share < 1.0):
         raise ValueError("val_share and test_share must be positive and sum to less than one")
     times = [
         table.df[table.time_col].dropna() for table in db.table_dict.values() if table.time_col
@@ -234,5 +234,12 @@ def split_timestamps(
     pooled = pd.concat(times, ignore_index=True) if times else pd.Series(dtype="datetime64[ns]")
     if pooled.empty:
         raise ValueError("a time split needs timestamped rows")
-    val, test = pooled.quantile([1.0 - val_share - test_share, 1.0 - test_share])
-    return val.floor("D"), test.floor("D")
+    days, counts = np.unique(pooled.dt.floor("D").to_numpy(), return_counts=True)
+    if len(days) < 3:
+        raise ValueError(f"a time split needs rows on three days, these fall on {len(days)}")
+    left = 1.0 - np.cumsum(counts)[:-1] / counts.sum()
+    val_miss = np.abs(left - val_share - test_share)
+    total = np.minimum.accumulate(val_miss)[:-1] + np.abs(left[1:] - test_share)
+    test = int(np.argmin(total)) + 1
+    val = int(np.argmin(val_miss[:test]))
+    return pd.Timestamp(days[val + 1]), pd.Timestamp(days[test + 1])
