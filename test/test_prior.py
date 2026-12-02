@@ -25,6 +25,7 @@ from plurel.distributions import (
 from plurel.graph import (
     REDUCTIONS,
     Foreign,
+    ForestEdge,
     FourierEdge,
     LinearEdge,
     LookupEdge,
@@ -51,6 +52,7 @@ from plurel.prior import (
     Range,
     SchemaPrior,
     TablePrior,
+    _grow,
 )
 
 
@@ -97,7 +99,7 @@ def test_table_prior_realizes_valid_diverse_tables():
         assert prior.realize(seed, time=time).order == scm.order
         frame = scm.sample(200, seed=seed)
         assert frame.equals(scm.sample(200, seed=seed)) and len(frame) == 200
-        assert scm.pkey_column == "id" and 3 <= len(frame.columns) <= 102
+        assert scm.pkey_column == "id" and 3 <= len(frame.columns) - ("group" in frame) <= 102
         assert 2 <= sum(name.startswith("n") for name in scm.nodes) <= 32
         for name, node in scm.nodes.items():
             if node.op == "concat":
@@ -131,6 +133,7 @@ def test_table_prior_realizes_valid_diverse_tables():
         NearestEdge,
         MLPEdge,
         TreeEdge,
+        ForestEdge,
         FourierEdge,
         QuadraticEdge,
         SoftClusterEdge,
@@ -241,7 +244,7 @@ def test_table_prior_columns_past_the_slots_are_projections():
         assert len(edges) == 10 and sum(isinstance(edge, ReadEdge) for edge in edges) <= 4
         scm.sample(50, seed=seed)
     narrow = replace(prior, node_width=IntegersRange(1, 1)).realize(0)
-    assert len(narrow.columns) == 3
+    assert len(set(narrow.columns) - {"group"}) == 3
 
 
 def test_table_prior_columns_are_never_constant():
@@ -277,7 +280,7 @@ def test_structured_missingness_follows_its_indicator_node_at_its_rate():
         scm = prior.realize(seed)
         frame, latents = scm.sample_with_latents(4000, seed=seed)
         for name, column in scm.columns.items():
-            if column.kind == "key" or name == "group":
+            if column.kind == "key" or name == "group" or column.missing == "msparse":
                 continue
             by, side = column.missing_by
             indicator = scm.nodes[by]
@@ -300,6 +303,36 @@ def test_columns_of_a_prior_table_read_distinct_slots():
             and isinstance(column.node.edges[0], ReadEdge)
         ]
         assert len(reads) == len(set(reads))
+
+
+def test_fitted_edges_are_trees_grown_on_a_drawn_function():
+    rng = np.random.default_rng(0)
+    x = rng.standard_normal((64, 3))
+    y = np.stack([np.sin(x[:, 0]) + x[:, 1], x[:, 2] ** 2], axis=1)
+    error = {}
+    for depth in (2, 10):
+        tree = ForestEdge("h", *(part[None] for part in _grow(x, y, depth, rng)))
+        reached = tree.apply(x)
+        assert len(np.unique(reached[:, 0])) <= 2**depth
+        for value in np.unique(reached, axis=0):
+            rows = (reached == value).all(1)
+            np.testing.assert_allclose(y[rows].mean(0), value)
+        error[depth] = ((reached - y) ** 2).mean()
+    assert error[10] < 0.5 * error[2]
+
+    class AtTheTop:
+        def integers(self, n):
+            return 0
+
+        def uniform(self, low, high):
+            return high
+
+    leaf = _grow(x, y, 3, AtTheTop())  # type: ignore[arg-type]
+    assert (leaf[0] == -1).all() and np.allclose(leaf[2][0], y.mean(0))
+    fitted = TablePrior(edge_families=Choices(("fitted",)))
+    for seed in range(20):
+        frame = fitted.realize(seed).sample(400, seed=seed)
+        assert frame.select_dtypes("number").nunique().gt(1).all()
 
 
 def test_a_prior_needs_a_weighted_family_that_fits_any_widths():
@@ -325,17 +358,13 @@ def test_warping_gives_each_realization_its_own_style():
     prior = TablePrior().warp(rng)
     assert prior.node_count.shape is not None and prior.edge_families.weights is not None
     assert prior.fourier_frequency_count == TablePrior().fourier_frequency_count
-    meta = [
-        np.mean([m.dim for m in TablePrior().realize(seed).nodes.values()]) for seed in range(60)
-    ]
+    cheap = TablePrior(edge_families=Choices(("matrix",)))
+    meta = [np.mean([m.dim for m in cheap.realize(seed).nodes.values()]) for seed in range(300)]
     flat = [
         np.mean(
-            [
-                m.dim
-                for m in TablePrior().build(np.random.default_rng(seed), time=False).nodes.values()
-            ]
+            [m.dim for m in cheap.build(np.random.default_rng(seed), time=False).nodes.values()]
         )
-        for seed in range(60)
+        for seed in range(300)
     ]
     assert np.var(meta) > 1.5 * np.var(flat)
 

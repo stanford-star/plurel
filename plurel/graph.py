@@ -382,6 +382,55 @@ class TreeEdge(Edge):
 
 
 @dataclass(frozen=True)
+class ForestEdge(Edge):
+    """Binary trees averaged, node k's children at 2k+1 and 2k+2; a node whose feature is -1 is a
+    leaf, and a row reaching it takes its row of `values`."""
+
+    features: np.ndarray
+    thresholds: np.ndarray
+    values: np.ndarray
+    standardize: bool = field(default=False, kw_only=True)
+
+    def __post_init__(self) -> None:
+        if self.features.ndim != 2 or self.features.size == 0:
+            raise ValueError("features must be a (trees, nodes) array with at least one of each")
+        if not np.issubdtype(self.features.dtype, np.integer) or self.features.min() < -1:
+            raise ValueError("features must be integers, -1 for a leaf")
+        trees, nodes = self.features.shape
+        depth = int(np.log2(nodes + 1)) - 1
+        if nodes != 2 ** (depth + 1) - 1 or self.thresholds.shape != (trees, nodes):
+            raise ValueError("a full binary tree layout: 2**(depth+1)-1 nodes, one threshold each")
+        if self.values.ndim != 3 or self.values.shape[:2] != (trees, nodes):
+            raise ValueError("one row of values per node")
+        if (self.features[:, 2**depth - 1 :] >= 0).any():
+            raise ValueError("the last level holds leaves only")
+        if not (np.isfinite(self.thresholds).all() and np.isfinite(self.values).all()):
+            raise ValueError("thresholds and values must be finite")
+
+    @property
+    def dim(self) -> int:
+        return self.values.shape[2]
+
+    def apply(self, x: np.ndarray) -> np.ndarray:
+        x = standardize(x) if self.standardize else x
+        if self.features.max() >= x.shape[1]:
+            raise ValueError(f"a split reads feature {self.features.max()} of {x.shape[1]}")
+        trees, nodes = self.features.shape
+        rows = np.arange(len(x))
+        out = np.zeros((len(x), self.dim))
+        for tree in range(trees):
+            features, thresholds = self.features[tree], self.thresholds[tree]
+            node = np.zeros(len(x), dtype=np.int64)
+            for _ in range(int(np.log2(nodes + 1)) - 1):
+                feature = features[node]
+                inner = feature >= 0
+                right = x[rows, np.maximum(feature, 0)] > thresholds[node]
+                node = np.where(inner, 2 * node + 1 + right, node)
+            out += self.values[tree].take(node, axis=0)
+        return out / trees
+
+
+@dataclass(frozen=True)
 class FourierEdge(Edge):
     frequencies: np.ndarray
     phases: np.ndarray
