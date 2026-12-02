@@ -58,7 +58,8 @@ def bound_local(node: Node, entries: Mapping[str, object]) -> Node:
         else edge
         for edge in node.edges
     )
-    return replace(node, edges=tuple(edges))
+    spread = node.spread and bind(node.spread, entries.get(node.spread.parent.removesuffix(CODE)))
+    return replace(node, edges=tuple(edges), spread=spread)
 
 
 def topological[T: Hashable](parents: Mapping[T, tuple[T, ...]]) -> tuple[T, ...]:

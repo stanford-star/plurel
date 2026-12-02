@@ -9,6 +9,7 @@ from plurel.graph import (
     REDUCTIONS,
     ROWWISE,
     TRANSFORM_NAMES,
+    Foreign,
     ForestEdge,
     FourierEdge,
     History,
@@ -281,6 +282,21 @@ def test_standardize_gives_a_unit_scale_signal_that_crossing_terms_join():
     assert np.allclose(
         raw.evaluate({"x": x[:, :1]}, zeros + 1.0, across), 2.0 * x[:, :1] + 1.0 + across
     )
+
+
+def test_a_spread_edge_scales_the_noise_by_the_exponential_of_its_clipped_value():
+    rng = np.random.default_rng(0)
+    x, s, exogenous = rng.normal(size=(3, 500, 1)) * 2.0
+    node = Node(LinearEdge("x"), spread=LinearEdge("s", 2.0))
+    assert node.parents == ("x", "s")
+    spread = np.exp(np.clip(2.0 * s, -graph.COMPOUND_SPAN, graph.COMPOUND_SPAN))
+    assert np.allclose(node.evaluate({"x": x, "s": s}, exogenous), x + spread * exogenous)
+    for edge in (MatrixEdge("x", np.ones((2, 2))), LinearEdge(Foreign("k", "x"))):
+        with pytest.raises(ValueError, match="spread edge"):
+            Node(spread=edge)
+    for node in ({"noise": None}, {"onehot": True, "dim": 2}):
+        with pytest.raises(ValueError, match="spread scales"):
+            Node(spread=LinearEdge("s"), **node)
 
 
 def test_transforms_stay_finite_on_wide_inputs():

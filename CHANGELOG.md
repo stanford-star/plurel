@@ -9,6 +9,14 @@ here.
 
 PluRel v2 is under active development toward a v2-alpha release.
 
+- **Moves draws** of `TablePrior` and `SchemaPrior`: noise whose spread follows a level. A new
+  `Node(spread=...)`, a one-wide edge reading a node of the table, multiplies each row's noise by
+  the exponential of the edge's value, clipped to ±2.5 (default None, as before). The table prior
+  gives seven in ten of its numeric nodes that read others a spread along one parent, a log scale
+  of 0.5 to 2 per unit. `TimeSeries(spread=...)` (default 0, as before) multiplies the noise's
+  innovations by the exponential of `spread` times the standardized trend plus cycle, clipped to
+  ±2.5, so persistence is kept; the table prior gives seven in ten of its series a spread of 0.5
+  to 2, rising with the level three times in four.
 - **Moves draws** of `SchemaPrior.rows`: row counts follow the schema. A table that static
   tables reference has at most each one's rows over a ratio of 1 to 100 drawn per key, so
   lookup tables of tens of rows sit under larger entity tables and more of their rows have

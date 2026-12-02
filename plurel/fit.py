@@ -13,7 +13,7 @@ from scipy.stats import poisson
 
 from plurel.columns import Column
 from plurel.declare import ForeignKey, PrimaryKey
-from plurel.graph import LookupEdge, Node, level_edges
+from plurel.graph import Edge, LookupEdge, Node, level_edges
 from plurel.random import lane
 
 CALIBRATION_ROWS = 4096  # rows of the draw that realizing fits a table's edges and scores to
@@ -58,14 +58,14 @@ def cut(table, latents: Mapping[str, np.ndarray]):
         if name not in table.crossing
     }
 
+    def read(edge: Edge) -> Edge:
+        if isinstance(edge, LookupEdge) and edge.parent in edges:
+            return replace(edge, edges=edges[edge.parent])
+        return edge
+
     def fixed(node: Node) -> Node:
-        reads = (
-            replace(e, edges=edges[e.parent])
-            if isinstance(e, LookupEdge) and e.parent in edges
-            else e
-            for e in node.edges
-        )
-        return replace(node, edges=tuple(reads))
+        spread = node.spread and read(node.spread)
+        return replace(node, edges=tuple(map(read, node.edges)), spread=spread)
 
     entries: dict[str, object] = {}
     for name, entry in table.table.items():

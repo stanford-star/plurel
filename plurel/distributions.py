@@ -8,6 +8,7 @@ BUSINESS_HOURS = (0.05,) * 7 + (0.5, 0.5) + (1.0,) * 9 + (0.5,) * 4 + (0.1,) * 2
 CALENDAR_BATCH = 1_000_000
 DAY, WEEK, YEAR = 86400.0, 7 * 86400.0, 365.2425 * 86400.0
 LOG_VOLATILITY_SPREAD = 10.0
+SPREAD_SPAN = 2.5  # log spreads are clipped here, to stay within decades
 
 
 @runtime_checkable
@@ -373,8 +374,11 @@ class AutoRegressive:
         if self.scale < 0:
             raise ValueError("scale must be non-negative")
 
-    def sample(self, n: int, rng: np.random.Generator) -> np.ndarray:
-        return recur(self.rho, rng.normal(0.0, self.scale, n))
+    def sample(
+        self, n: int, rng: np.random.Generator, volatility: np.ndarray | float = 1.0
+    ) -> np.ndarray:
+        """The process, each step's innovation multiplied by `volatility`."""
+        return recur(self.rho, volatility * rng.normal(0.0, self.scale, n))
 
 
 @dataclass(frozen=True)
@@ -414,11 +418,14 @@ class Regimes:
         moves[:1] = rng.integers(k)
         return np.cumsum(moves) % k
 
-    def sample(self, n: int, rng: np.random.Generator) -> np.ndarray:
+    def sample(
+        self, n: int, rng: np.random.Generator, volatility: np.ndarray | float = 1.0
+    ) -> np.ndarray:
+        """The process, each step's innovation also multiplied by `volatility`."""
         state, levels = self.states(n, rng), np.asarray(self.levels)
         log_volatility = rng.normal(0.0, self.vol_scale, n)
         log_volatility[:1] /= np.sqrt(1.0 - self.vol_rho**2)
-        volatility = np.exp(recur(self.vol_rho, log_volatility))
+        volatility = volatility * np.exp(recur(self.vol_rho, log_volatility))
         inputs = (1.0 - self.rho) * levels[state]
         inputs += np.asarray(self.scales)[state] * volatility * rng.standard_normal(n)
         inputs[:1] += self.rho * levels[state[:1]]
@@ -447,14 +454,27 @@ class Shocks:
 
 @dataclass(frozen=True)
 class TimeSeries:
+    """Trend, cycle, noise and shocks summed. With `spread` the noise's innovations are multiplied
+    by the exponential of `spread` times the standardized trend plus cycle, clipped to
+    `SPREAD_SPAN`, so the series swings more where its level is high, or less if negative."""
+
     trend: Trend = field(default_factory=Trend)
     cycle: Cycle = field(default_factory=Cycle)
     noise: AutoRegressive | Regimes = field(default_factory=AutoRegressive)
     shocks: tuple[Shocks, ...] = ()
+    spread: float = 0.0
+
+    def __post_init__(self) -> None:
+        if not np.isfinite(self.spread):
+            raise ValueError("spread must be finite")
 
     def sample(self, n: int, rng: np.random.Generator) -> np.ndarray:
         t = np.linspace(0.0, 1.0, n)
-        values = self.trend.values(t) + self.cycle.values(t) + self.noise.sample(n, rng)
+        level = self.trend.values(t) + self.cycle.values(t)
+        deviation = level.std() if n else 0.0
+        z = (level - level.mean()) / deviation if deviation > 0 else np.zeros(n)
+        volatility = np.exp(np.clip(self.spread * z, -SPREAD_SPAN, SPREAD_SPAN))
+        values = level + self.noise.sample(n, rng, volatility)
         return values + sum((shock.sample(n, rng) for shock in self.shocks), np.zeros(n))
 
 

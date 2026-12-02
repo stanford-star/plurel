@@ -7,7 +7,7 @@ from scipy.signal import lfilter
 from scipy.special import ndtri
 from scipy.stats import rankdata
 
-from plurel.distributions import Distribution, Normal, Seasonal
+from plurel.distributions import SPREAD_SPAN, Distribution, Normal, Seasonal
 
 Function = str | Callable[[np.ndarray], np.ndarray]
 
@@ -515,7 +515,9 @@ class Node:
     the noise is relative to a unit-scale signal; with `normal_scores` it is mapped by rank to
     normal quantiles instead, so outliers cannot pin every row to one side of a threshold. `scale`,
     and per dimension `gains`, multiply the signal plus noise before the bias, setting how strongly
-    each dimension reaches the children.
+    each dimension reaches the children. With a `spread` edge, one wide and reading a node of the
+    table, each row's noise is multiplied by the exponential of that edge's clipped value, so its
+    size follows that parent: a log-linear scale, heteroscedastic noise.
     """
 
     edges: Edge | tuple[Edge, ...] = ()
@@ -528,6 +530,7 @@ class Node:
     normal_scores: bool = field(default=False, kw_only=True)
     gains: tuple[float, ...] | None = field(default=None, kw_only=True)
     scale: float = field(default=1.0, kw_only=True)
+    spread: Edge | None = field(default=None, kw_only=True)
 
     def __post_init__(self) -> None:
         if isinstance(self.edges, Edge):
@@ -559,6 +562,12 @@ class Node:
             raise ValueError("one positive gain per dimension")
         if not 0.0 < self.scale < np.inf:
             raise ValueError("scale must be positive and finite")
+        if self.spread is not None and (
+            not isinstance(self.spread.parent, str) or self.spread.dim != 1
+        ):
+            raise ValueError("a spread edge reads a node of the same table and is one wide")
+        if self.spread is not None and (self.noise is None or self.onehot):
+            raise ValueError("a spread scales the noise of a numeric node: give it noise")
 
     @property
     def local(self) -> tuple[Edge, ...]:
@@ -570,7 +579,8 @@ class Node:
 
     @property
     def parents(self) -> tuple[str, ...]:
-        return tuple(dict.fromkeys(edge.parent for edge in self.local))
+        spread = () if self.spread is None else (self.spread,)
+        return tuple(dict.fromkeys(edge.parent for edge in self.local + spread))
 
     def sample_noise(self, n: int, rng: np.random.Generator) -> np.ndarray:
         return _draw(self.noise, n, rng, self.dim) if self.noise else np.zeros((n, self.dim))
@@ -591,6 +601,9 @@ class Node:
             signal = standardize(signal)
         if self.normal_scores:
             signal = normal_scores(signal)
+        if self.spread is not None:
+            log_scale = self.spread.apply(latents[self.spread.parent])
+            exogenous = exogenous * np.exp(np.clip(log_scale, -SPREAD_SPAN, SPREAD_SPAN))
         value = (signal + exogenous) * self.scale
         if self.gains is not None:
             value = value * np.asarray(self.gains)

@@ -101,10 +101,12 @@ def cause(edge: object, helpers: Mapping[str, Node], categories: tuple | None) -
 
 
 def mechanism(node: Node, helpers: Mapping[str, Node], categories: tuple | None = None) -> dict:
+    spread = {} if node.spread is None else {"spread": cause(node.spread, helpers, None)}
     return {
         "causes": [cause(edge, helpers, categories) for edge in node.edges],
         "how": node.op,
         "noise": plain(node.noise),
+        **spread,
     }
 
 
