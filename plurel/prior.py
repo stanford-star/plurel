@@ -1300,6 +1300,19 @@ def _observed(scm: Table, names: list[str]) -> list[str]:
     return _read(scm, names) or names
 
 
+def _recordable(scm: Table) -> list[str]:
+    """The one-dimensional columns of a table, timestamps aside, that read only drawn nodes."""
+    return [
+        name
+        for name, column in scm.columns.items()
+        if isinstance(column, Column)
+        and column.values is None
+        and column.kind != "timestamp"
+        and column.node.dim == 1
+        and all(_drawn(p) for p in column.node.parents)
+    ]
+
+
 def _anchor(scm: Table, rng: np.random.Generator) -> str | None:
     """A drawn root of the table that is no time series, for affinity links to read; None if
     there is none."""
@@ -1400,11 +1413,13 @@ class SchemaPrior:
         aggregate_count: Child node summaries fed into the parent per such key.
         aggregates: Aggregation a summary edge draws from.
         readout_share: Share of the columns that read drawn nodes, in a table with keys to other
-            tables, that also read a parent directly: a drawn key gathers a node that the parent's
-            columns read, projected to one dimension and at normal scores, and the column adds it,
-            half the time as it is and otherwise through a non-decreasing transform, to its own
-            value at normal scores; a one-hot column's class scores shift along a drawn direction
-            instead.
+            tables, that also read a parent directly: a drawn key gathers a fresh root of the
+            parent that one drawn one-dimensional parent column adds, at normal scores and weighted
+            as a readout, to its own value, so the parent records a term that only this column
+            reads, or, if the parent has no such column, a node that the parent's columns read,
+            projected to one dimension; the column adds it at normal scores, half the time as it is
+            and otherwise through a non-decreasing transform, to its own value at normal scores; a
+            one-hot column's class scores shift along a drawn direction instead.
         readout_weight: Weight of that gathered term against the column's own value.
     """
 
@@ -1596,8 +1611,9 @@ class SchemaPrior:
         sources = {name: _read(t, _gatherable(t, tainted[name])) for name, t in tables.items()}
         for name in sorted(lived):
             tables[name] = self.lives(tables[name], priors[name], anchors[name], span, rng)
+        recordable = {name: _recordable(t) for name, t in tables.items()}
         for name in names:
-            tables[name] = self.readout(tables, name, keys[name], sources, rng)
+            tables[name] = self.readout(tables, name, keys[name], sources, recordable, rng)
         for name, column, _ in joined:
             fk = keys[name][column]
             if fk.parent in lived and name in timed:
@@ -1667,15 +1683,21 @@ class SchemaPrior:
 
     def readout(
         self,
-        tables: Mapping[str, Table],
+        tables: dict[str, Table],
         name: str,
         keys: Mapping[str, ForeignKey],
         sources: Mapping[str, list[str]],
+        recordable: Mapping[str, list[str]],
         rng: np.random.Generator,
     ) -> Table:
-        """The table `name` with its columns reading their parents across `keys`."""
+        """The table `name` with its columns reading their parents across `keys`, each a fresh
+        term that one of the parent's `recordable` columns records, or a parent node if none."""
         scm = tables[name]
-        ups = [c for c, fk in keys.items() if fk.parent != name and sources[fk.parent]]
+        ups = [
+            c
+            for c, fk in keys.items()
+            if fk.parent != name and (sources[fk.parent] or recordable[fk.parent])
+        ]
         if not ups:
             return scm
         entries, share = dict(scm.table), self.readout_share.draw(rng)
@@ -1685,7 +1707,9 @@ class SchemaPrior:
                 continue
             key = str(rng.choice(ups))
             parent = keys[key].parent
-            source = str(rng.choice(sources[parent]))
+            source = f"p_{name}_{column_name}"
+            if not self.recorded(tables, parent, recordable[parent], source, rng):
+                source = str(rng.choice(sources[parent]))
             d_in, dim = tables[parent].nodes[source].dim, column.node.dim
             projection = weights(str(rng.choice(tuple(SAMPLERS))), d_in, 1, rng)
             own, gathered = f"o_{column_name}", f"x_{column_name}"
@@ -1704,6 +1728,34 @@ class SchemaPrior:
                 node = Node((ReadEdge(scored), term), noise=None)
             entries[column_name] = replace(column, node=node)
         return scm.like(entries)
+
+    def recorded(
+        self,
+        tables: dict[str, Table],
+        parent: str,
+        eligible: list[str],
+        latent: str,
+        rng: np.random.Generator,
+    ) -> bool:
+        """Whether a fresh root `latent` joins the table `parent`, added at normal scores to one
+        of its `eligible` columns, weighted as a readout."""
+        if not eligible:
+            return False
+        scm = tables[parent]
+        target = str(rng.choice(eligible))
+        column = scm.columns[target]
+        held, scored = f"o_{latent}", f"z_{latent}"
+        term = LinearEdge(latent, self.readout_weight.draw(rng))
+        tables[parent] = scm.like(
+            {
+                **scm.table,
+                latent: Node(dim=1),
+                held: column.node,
+                scored: Node(ReadEdge(held), noise=None, normal_scores=True),
+                target: replace(column, node=Node((ReadEdge(scored), term), noise=None)),
+            }
+        )
+        return True
 
     def timed(self, references: Mapping[str, list[str]], rng: np.random.Generator) -> set[str]:
         """The tables nothing references, and a `timed_share` of the others with all below them."""

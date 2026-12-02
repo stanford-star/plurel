@@ -741,14 +741,14 @@ def test_schema_prior_gathers_observed_nodes_along_paths_of_keys():
     assert np.mean(sources) > 0.8 and np.mean(readers) > 0.8
 
 
-def test_schema_prior_columns_read_a_parent_node_across_a_key():
+def test_schema_prior_columns_read_a_term_one_parent_column_records():
     prior = SchemaPrior(
         **SMALL,
         table_count=IntegersRange(3, 5),
         readout_share=Range(1.0, 1.0),
         readout_weight=Range(1.0, 1.0),
     )
-    agree, covered = [], []
+    agree, covered, fresh = [], [], 0
     for seed in range(6):
         schema = prior.realize(seed)
         frames, latents = schema.sample_with_latents(prior.rows(schema, seed), seed=seed)
@@ -766,23 +766,37 @@ def test_schema_prior_columns_read_a_parent_node_across_a_key():
                 if not covered[-1]:
                     continue
                 (edge,) = schema.crossings[table, gathered]
-                parent = schema.keys[table, edge.parent.key].parent
+                key, read = edge.parent.key, edge.parent.node
+                parent = schema.keys[table, key].parent
                 above = schema.tables[parent]
-                read = {
-                    p
-                    for n in above.nodes
-                    if n in above.columns or n.startswith("o_")
-                    for p in above.nodes[n].parents
-                }
-                assert parent != table and edge.parent.node in schema.tables[parent].hidden
-                assert edge.parent.node in read
-                assert edge.parent.node not in summarized(schema, parent)
+                assert parent != table and read in above.hidden
+                assert any(read in ancestors(above, c) for c in above.columns if c in above.nodes)
+                assert read not in summarized(schema, parent)
+                if read != f"p_{table}_{name}":
+                    continue
+                assert not above.nodes[read].parents and (parent, read) not in schema.crossings
+                assert sum(read in above.nodes[n].parents for n in above.nodes) == 1
+                gathering = [
+                    n
+                    for (t, n), edges in schema.crossings.items()
+                    if t == table and any(e.parent == Foreign(key, read) for e in edges)
+                ]
+                assert gathering == [gathered]
+                fresh += 1
                 values = frames[table][name]
                 if column.kind == "numeric" and values.nunique() > 20:
-                    seen = values.notna().to_numpy()
-                    ranks = values[seen].rank().to_numpy()
-                    agree.append(abs(np.corrcoef(ranks, latents[table][gathered][seen, 0])[0, 1]))
-    assert np.mean(covered) > 0.9 and len(agree) > 20 and np.median(agree) > 0.3
+                    linked = frames[table][key].notna().to_numpy() & values.notna().to_numpy()
+                    rows = frames[table][key][linked].astype(int).to_numpy()
+                    agree.append(
+                        abs(
+                            np.corrcoef(
+                                values[linked].rank().to_numpy(),
+                                latents[parent][read][rows, 0],
+                            )[0, 1]
+                        )
+                    )
+    assert np.mean(covered) > 0.9 and fresh > 20 and len(agree) > 20
+    assert np.nanmedian(agree) > 0.3
 
 
 def test_schema_prior_knobs_switch_cross_table_structure_off():

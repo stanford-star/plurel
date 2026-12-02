@@ -9,6 +9,10 @@ here.
 
 PluRel v2 is under active development toward a v2-alpha release.
 
+- **Moves draws** of `SchemaPrior`: a column's readout reads a term its sibling columns do not
+  share. The term a column adds across a key is a fresh root of the parent, which one drawn
+  one-dimensional parent column records at normal scores, weighted as a readout, and which no other
+  column reads; a parent without such a column still gives a node that its columns read.
 - **Moves draws** of `TablePrior` and `SchemaPrior`: the share of categorical columns varies
   widely by table. `node_categorical_share` defaults to `Range(-0.4, 1.4, shape=(1.0, 2.0))`, was
   `Range(0.0, 0.6)`: skewed low, with mass on tables with no categorical node and on tables
