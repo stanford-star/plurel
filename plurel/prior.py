@@ -2,6 +2,7 @@ from collections.abc import Hashable, Mapping
 from dataclasses import dataclass, fields, replace
 
 import numpy as np
+import pandas as pd
 
 from plurel.columns import DEFAULT_CALENDAR, Column
 from plurel.declare import Derived, ForeignKey, PrimaryKey
@@ -13,6 +14,7 @@ from plurel.distributions import (
     AutoRegressive,
     Ball,
     Beta,
+    Calendar,
     Correlated,
     Cycle,
     Distribution,
@@ -146,6 +148,8 @@ POSITIVE = (
 )
 DERIVATIONS = ("ratio", "copy", "transform")
 COPY_NOISE = LogRange(0.01, 0.3)
+WANDER_RHO = Range(0.8, 0.99)
+SEASON_RATE = LogRange(0.2, 1.0)
 
 
 def _ratio(numerator: np.ndarray, denominator: np.ndarray) -> np.ndarray:
@@ -442,7 +446,14 @@ class TablePrior:
             third such copies on a drawn marginal, and a third the column over a copy of a numeric
             column on a positive marginal, whose values are at least 0.5.
         time_calendars: Calendar the time column is drawn from: business hours over flat
-            weekdays, a work week, evenings and weekends, or always on.
+            weekdays, a work week, evenings and weekends, or always on. Its end and weights are
+            kept; its start, growth, wander, resolution and season are drawn.
+        time_span: Days the calendar spans up to its end; a schema prior draws one per database.
+        time_growth: Log ratio of the daily event rate at the end of the span over the start.
+        time_wander: Standard deviation of the daily log rate around that growth, an AR(1) of
+            autocorrelation 0.8 to 0.99, drawn anew per sample: events arrive as a Cox process.
+        time_resolutions: Seconds times are rounded down to from the start: unrounded, a minute,
+            or a day, the most likely.
     """
 
     node_count: Range = LogIntegersRange(2, 32)
@@ -538,6 +549,10 @@ class TablePrior:
     column_missing_structured_share: Range = Range(0.0, 1.0)
     column_derived_share: Range = Range(-0.3, 0.6)
     time_calendars: Choices = Choices(CALENDARS)
+    time_span: Range = LogRange(30.0, 7300.0)
+    time_growth: Range = Range(-1.0, 3.0)
+    time_wander: Range = LogRange(0.3, 2.0)
+    time_resolutions: Choices = Choices((None, 60.0, 86400.0), (1.0, 1.0, 2.0))
 
     def __post_init__(self) -> None:
         if min(self.node_class_count.low, self.column_bin_count.low) < 2:
@@ -632,10 +647,11 @@ class TablePrior:
             columns["group"] = self.group(nodes, rng)
         if time and self.root_series_share.high > 0:
             self.drift(nodes, rng)
+        season = None
         if time and self.root_series_share.high > 0:
-            self.seasons(nodes, rng)
+            season = self.seasons(nodes, rng)
         if time:
-            columns["time"] = Column(Node(noise=self.time_calendars.draw(rng)), "timestamp")
+            columns["time"] = Column(Node(noise=self.calendar(season, rng)), "timestamp")
         return Table({**nodes, **columns}, time_column="time" if time else None)
 
     def node(
@@ -741,10 +757,10 @@ class TablePrior:
             edges[j] = ReadEdge(f"w{name}_{j}", dim=edges[j].dim)
             nodes[name] = replace(nodes[name], edges=tuple(edges))
 
-    def seasons(self, nodes: dict[str, Node], rng: np.random.Generator) -> None:
+    def seasons(self, nodes: dict[str, Node], rng: np.random.Generator) -> Seasonal:
         """Make an event table seasonal: its time series and a share of its summing nodes, at least
         one, read one season of each row's time, each along its own direction; a node that read
-        nothing keeps the season unstandardized."""
+        nothing keeps the season unstandardized. Returns the season."""
         season = self.season(rng)
         series = [
             n for n, node in nodes.items() if n[0] == "n" and isinstance(node.noise, TimeSeries)
@@ -758,6 +774,7 @@ class TablePrior:
             nodes[name] = replace(
                 node, edges=node.edges + (edge,), standardize=bool(node.edges) and node.standardize
             )
+        return season
 
     def season(self, rng: np.random.Generator) -> Seasonal:
         """Cycles at a drawn subset of day, week, month and year, each with up to three harmonics
@@ -843,6 +860,28 @@ class TablePrior:
         edge = self.edge(f"n{p}", dims[p], 1, False, rng)
         noise = Affine(self.node_noise_shapes.draw(rng), scale=self.node_noise_std.draw(rng))
         return Node(edge, noise=noise, standardize=True)
+
+    def calendar(self, season: Seasonal | None, rng: np.random.Generator) -> Calendar:
+        """A drawn calendar over a drawn span of days up to its end, with a Cox process of events
+        whose daily log rate grows and wanders around that growth, at a drawn resolution; the rate
+        follows `season`, scaled to swing by at most a drawn log ratio."""
+        calendar = self.time_calendars.draw(rng)
+        if season is not None:
+            gain = SEASON_RATE.draw(rng) / (np.abs(season.scales).sum() + abs(season.holiday_scale))
+            scales = tuple(gain * scale for scale in season.scales)
+            calendar = replace(
+                calendar,
+                season=replace(season, scales=scales, holiday_scale=gain * season.holiday_scale),
+            )
+        start = (calendar.end - pd.Timedelta(days=self.time_span.draw(rng))).floor("D")
+        rho, std = WANDER_RHO.draw(rng), self.time_wander.draw(rng)
+        return replace(
+            calendar,
+            start=start,
+            growth=self.time_growth.draw(rng),
+            wander=AutoRegressive(rho, std * np.sqrt(1.0 - rho**2)),
+            resolution=self.time_resolutions.draw(rng),
+        )
 
     def series(self, rng: np.random.Generator) -> TimeSeries:
         trend = Trend(self.series_trend_alpha.draw(rng), self.series_trend_scale.draw(rng))
@@ -1047,7 +1086,7 @@ class SchemaPrior:
     link_within: Choices = Choices((0.9, Uniform(0.4, 0.95)))
     link_between: Choices = Choices((Uniform(0.001, 0.002), Pareto(1.0, 0.01)))
     link_cluster_weights: Choices = Choices((None, Pareto(1.5)))
-    link_popularity: Choices = Choices((None, Pareto(2.5)))
+    link_popularity: Choices = Choices((None, Pareto(1.0), Pareto(1.5)))
     link_inactive_share: Range = Range(0.0, 0.7)
     link_random_share: Range = Range(0.0, 0.4)
     link_affinity_share: Range = Range(0.3, 1.0)
@@ -1067,6 +1106,8 @@ class SchemaPrior:
         clusters = self.link_cluster_count.high**self.link_level_count.high
         if min(self.entity_row_count.low, self.activity_row_count.low) < clusters:
             raise ValueError(f"row counts must allow {clusters} link clusters")
+        if len({calendar.end for calendar in self.table_prior.time_calendars.values}) > 1:
+            raise ValueError("the time calendars of a schema prior must share their end")
 
     def warp(self, rng: np.random.Generator) -> "SchemaPrior":
         """Every range and choice warped, the table prior's too: its tables then warp around this
@@ -1082,7 +1123,10 @@ class SchemaPrior:
         names = [f"t{i}" for i in range(len(layout))]
         references = {names[i]: [names[p] for p in parents] for i, parents in enumerate(layout)}
         static = {parent for parents in references.values() for parent in parents}
-        priors = {name: self.table_prior.warp(rng) for name in names}
+        span = self.table_prior.time_span.draw(rng)
+        priors = {
+            name: replace(self.table_prior.warp(rng), time_span=Range(span, span)) for name in names
+        }
         tables = {name: priors[name].build(rng, time=name not in static) for name in names}
         keys: dict[str, dict[str, ForeignKey]] = {name: {} for name in names}
         for name in names:

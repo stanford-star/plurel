@@ -9,6 +9,16 @@ here.
 
 PluRel v2 is under active development toward a v2-alpha release.
 
+- **Moves draws** of `TablePrior` and `SchemaPrior`: event volume changes over time, and a few
+  parents draw most children. `Calendar` gains `growth`, `wander`, `resolution` and `season`, all
+  off by default: events arrive as a Cox process whose daily log rate rises by `growth` over the
+  range and wanders as a stationary AR(1) drawn per sample, scaled by exp of a `Seasonal`, and
+  times round down to `resolution` seconds from `start`. `TablePrior` gains `time_span` (30 days
+  to 20 years, one per database in `SchemaPrior`), `time_growth` (-1 to 3), `time_wander` (0.3
+  to 2) and `time_resolutions` (unrounded, a minute or, most often, a day); a seasonal event
+  table's rate follows its season, scaled to swing its log rate by 0.2 to 1. Every `TablePrior`
+  draw moves, as the new knobs are warped. `SchemaPrior.link_popularity` draws Pareto 1 or 1.5
+  instead of 2.5.
 - **Moves draws** of `TablePrior` and `SchemaPrior` for tables with a time column: event tables
   drift by relations that change strength over time, not by level offsets. Every table with a time
   column, when time series are on, gets the `clock` root (not half of them), and a fifth to four

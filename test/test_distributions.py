@@ -155,6 +155,44 @@ def test_calendar_is_sorted_within_range_and_honors_zero_weights():
         weekend.sample(5, np.random.default_rng(0))
 
 
+def test_calendar_cox_process_grows_wanders_and_rounds_times_down():
+    hours = (1.0,) * 24
+    middle = START.timestamp() + (END.timestamp() - START.timestamp()) / 2
+    rising = Calendar(START, END, hour_weights=hours, growth=np.log(3.0))
+    values = rising.sample(20000, np.random.default_rng(0))
+    assert abs((values >= middle).mean() - (3.0 - np.sqrt(3.0)) / 2.0) < 0.02
+    assert START.timestamp() <= values.min() and values.max() <= END.timestamp()
+    flat = Calendar(START, END, hour_weights=hours).sample(20000, np.random.default_rng(0))
+    assert abs((flat >= middle).mean() - 0.5) < 0.02
+    bursty = Calendar(START, END, hour_weights=hours, wander=AutoRegressive(0.95, 0.3))
+    dispersion, lag = [], []
+    for seed in range(8):
+        seconds = bursty.sample(36600, np.random.default_rng(seed)) - START.timestamp()
+        daily = np.bincount((seconds // 86400).astype(int))
+        dispersion.append(daily.var() / daily.mean())
+        lag.append(np.corrcoef(daily[:-1], daily[1:])[0, 1])
+    assert np.median(dispersion) > 5.0 and np.median(lag) > 0.5
+    noon = pd.Timestamp("2020-01-01 12:00")
+    hours_later = Calendar(noon, noon + pd.Timedelta(hours=30), hour_weights=hours, growth=1.0)
+    seconds = hours_later.sample(4000, np.random.default_rng(3)) - noon.timestamp()
+    assert (
+        seconds.max() <= 30 * 3600
+        and abs((seconds >= 86400).mean() - 0.25 / (0.25 + np.exp(-1.0))) < 0.03
+    )
+    days = Calendar(noon, END, resolution=86400.0, growth=1.0).sample(500, np.random.default_rng(2))
+    assert ((days - noon.timestamp()) % 86400 == 0).all() and days.min() >= noon.timestamp()
+    with pytest.raises(ValueError, match="growth"):
+        Calendar(START, END, growth=np.inf)
+    with pytest.raises(ValueError, match="resolution"):
+        Calendar(START, END, resolution=0.0)
+    spring = Seasonal(holidays=tuple(range(183)), holiday_scale=np.log(3.0))
+    seasonal = Calendar(START, END, hour_weights=hours, season=spring)
+    first = (
+        seasonal.sample(20000, np.random.default_rng(4)) < pd.Timestamp("2020-07-02").timestamp()
+    )
+    assert abs(first.mean() - 0.75) < 0.02
+
+
 def test_joint_roots_draw_a_node_at_once():
     rng = np.random.default_rng(0)
     points = Ball().sample_rows(20000, 3, rng)
