@@ -241,6 +241,36 @@ class Mixture:
 
 
 @dataclass(frozen=True)
+class Dirichlet:
+    """Shares that sum to one: a node's dimensions are drawn jointly, one composition per row."""
+
+    concentration: tuple[float, ...]
+
+    def __post_init__(self) -> None:
+        if len(self.concentration) < 2:
+            raise ValueError("a composition has at least two parts")
+        if not all(0.0 < a < np.inf for a in self.concentration):
+            raise ValueError("concentrations must be positive and finite")
+
+    @property
+    def mean(self) -> np.ndarray:
+        return np.asarray(self.concentration) / sum(self.concentration)
+
+    @property
+    def std(self) -> np.ndarray:
+        total = sum(self.concentration)
+        return np.sqrt(self.mean * (1.0 - self.mean) / (total + 1.0))
+
+    def sample(self, n: int, rng: np.random.Generator) -> np.ndarray:
+        return self.sample_rows(n, len(self.concentration), rng)[:, 0]
+
+    def sample_rows(self, n: int, dim: int, rng: np.random.Generator) -> np.ndarray:
+        if dim != len(self.concentration):
+            raise ValueError(f"concentration has {len(self.concentration)} parts, not {dim}")
+        return rng.dirichlet(self.concentration, n)
+
+
+@dataclass(frozen=True)
 class Ball:
     """Uniform in the unit ball: a node's dimensions are drawn jointly, one point per row."""
 
