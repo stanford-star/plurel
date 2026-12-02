@@ -9,6 +9,18 @@ here.
 
 PluRel v2 is under active development toward a v2-alpha release.
 
+- **Moves draws** of `SchemaPrior` and of `TablePrior` with `time=True`: root time series switch
+  regimes. Four in five replace their AR(1) noise with `Regimes(levels, scales, rho, switches,
+  vol_rho, vol_scale)`, an AR(1) that reverts to the level of its current regime with that
+  regime's volatility: 2 to 4 regimes on a Markov chain switching 1 to 10 times over the series,
+  volatility rising with the level three times in four and falling otherwise, and half of them
+  with a clustered log volatility (calm and turbulent stretches). Each series also adds, with
+  probability 0.7 each, 1 to 30 sparse spikes and 1 to 5 sparse level steps: new component
+  `Shocks(count, scale, persistent)`, and `TimeSeries(..., shocks=(...))`. A series now moves to
+  a raw root `r…` that its node reads together with its season, standardized, so children read
+  every series at unit scale with its season in proportion. `Regimes` raises when its log
+  volatility's long-run spread passes `LOG_VOLATILITY_SPREAD`, 10, so values stay finite. Tables
+  drawn without time draw what they did.
 - **Moves draws** of `TablePrior` and `SchemaPrior`: event volume changes over time, and a few
   parents draw most children. `Calendar` gains `growth`, `wander`, `resolution` and `season`, all
   off by default: events arrive as a Cox process whose daily log rate rises by `growth` over the

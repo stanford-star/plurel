@@ -6,6 +6,7 @@ import pandas as pd
 import pytest
 
 from plurel.distributions import (
+    AutoRegressive,
     Ball,
     Beta,
     Correlated,
@@ -19,6 +20,7 @@ from plurel.distributions import (
     Normal,
     Pareto,
     Poisson,
+    Regimes,
     StudentT,
     TimeSeries,
     Uniform,
@@ -189,17 +191,38 @@ def test_table_prior_knobs_are_respected():
         assert all(c.missing == 0.0 for c in scm.columns.values())
         assert not scm.sample(50, seed=seed).isna().any().any()
     seasonal = TablePrior(root_series_share=Range(1.0, 1.0), node_categorical_share=never)
+    parts = set()
     for seed in range(5):
         scm = seasonal.realize(seed, time=True)
         roots = [
-            m
+            n
             for n, m in scm.nodes.items()
-            if n[0] == "n" and not m.onehot and not set(m.parents) - {"time", "clock", "g"}
+            if n[0] == "n"
+            and not m.onehot
+            and not set(m.parents) - {"time", "clock", "g", f"r{n[1:]}"}
         ]
-        assert roots and all(isinstance(m.noise, TimeSeries) for m in roots)
+        assert roots
+        for n in roots:
+            node, raw = scm.nodes[n], scm.nodes[f"r{n[1:]}"].noise
+            assert isinstance(raw, TimeSeries) and node.standardize and node.noise is None
+            assert any(isinstance(e, SeasonEdge) for e in node.edges)
+            parts |= {type(raw.noise)} | {("persistent", s.persistent) for s in raw.shocks}
+            if isinstance(raw.noise, Regimes):
+                parts.add(("clustered", raw.noise.vol_scale > 0))
         assert not any(
             isinstance(m.noise, TimeSeries) for m in seasonal.realize(seed).nodes.values()
         )
+    single = TablePrior(
+        root_series_share=Range(1.0, 1.0),
+        node_count=IntegersRange(1, 1),
+        node_categorical_share=never,
+    )
+    assert all(
+        {"r0", "time"} <= set(single.realize(s, time=True).nodes["n0"].parents) for s in range(8)
+    )
+    assert parts == {AutoRegressive, Regimes} | {
+        (part, flag) for part in ("persistent", "clustered") for flag in (True, False)
+    }
     fitted = TablePrior(edge_families=Choices(("lookup", "nearest", "matrix")))
     for seed in range(10):
         scm = fitted.realize(seed)
@@ -722,12 +745,19 @@ def test_event_tables_are_seasonal_in_the_calendar_time_of_their_rows():
         }
         assert readers and all(edge.parent == "time" for edge in readers.values())
         series = [
-            n for n, node in scm.nodes.items() if n[0] == "n" and isinstance(node.noise, TimeSeries)
+            f"n{n[1:]}"
+            for n, node in scm.nodes.items()
+            if n[0] == "r" and isinstance(node.noise, TimeSeries)
         ]
         assert set(series) <= set(readers)
-        alone = [n for n in series if len(scm.nodes[n].edges) == 1]
+        assert all(scm.nodes[n].standardize for n in series)
+        alone = [n for n in readers if n not in series and len(scm.nodes[n].edges) == 1]
         assert not any(scm.nodes[n].standardize for n in alone)
         latents = scm.sample_with_latents(2000, seed=seed)[1]
+        for n in series:
+            assert np.allclose(
+                latents[n].std(0), np.asarray(scm.nodes[n].gains) * scm.nodes[n].scale
+            )
         name, edge = next(iter(readers.items()))
         phase = edge.season.values(latents["time"][:, 0])
         links.append(abs(np.corrcoef(phase, latents[name] @ np.asarray(edge.direction))[0, 1]))

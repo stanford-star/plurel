@@ -25,7 +25,9 @@ from plurel.distributions import (
     Normal,
     Pareto,
     Poisson,
+    Regimes,
     Seasonal,
+    Shocks,
     StudentT,
     TimeSeries,
     Trend,
@@ -52,6 +54,8 @@ EXAMPLES = {
     "affine": Affine(LogNormal(), 1.0, -2.0),
     "mixture": Mixture((Normal(-3.0, 0.1), Normal(3.0, 0.1)), (0.25, 0.75)),
     "time_series": TimeSeries(noise=AutoRegressive(0.5, 0.1)),
+    "regimes": TimeSeries(noise=Regimes((0.0, 3.0), (0.1, 1.0), 0.5, 4.0, 0.9, 0.3)),
+    "shocks": Shocks(5.0),
     "calendar": Calendar(START, END),
 }
 
@@ -134,6 +138,49 @@ def test_seasonal_cycles_follow_calendar_time_and_holidays_their_days():
         edge.apply(np.zeros((3, 2)))
     with pytest.raises(ValueError, match="direction"):
         SeasonEdge("time", season, ())
+
+
+def _arch(x: np.ndarray) -> float:
+    return float(np.corrcoef(x[:-1] ** 2, x[1:] ** 2)[0, 1])
+
+
+def test_regimes_revert_to_their_levels_with_their_volatility():
+    rng = np.random.default_rng(6)
+    regimes = Regimes((-5.0, 0.0, 5.0), (0.1, 0.1, 1.0), 0.5, 20.0)
+    switches = [np.count_nonzero(np.diff(regimes.states(10_000, rng))) for _ in range(100)]
+    assert np.mean(switches) == pytest.approx(20.0, rel=0.1)
+    states = regimes.states(50_000, np.random.default_rng(6))
+    values = regimes.sample(50_000, np.random.default_rng(6))
+    calm = np.abs(np.diff(values))[(states[1:] == states[:-1]) & (states[1:] == 1)]
+    assert np.median(np.abs(values - 5.0 * (states - 1))) < 0.5 and np.median(calm) < 0.2
+    flat = Regimes((0.0, 0.0), (1.0, 1.0), 0.0, 0.0).sample(50_000, rng)
+    clustered = Regimes((0.0, 0.0), (1.0, 1.0), 0.0, 0.0, 0.95, 0.3).sample(50_000, rng)
+    assert abs(_arch(flat)) < 0.03 < 0.1 < _arch(clustered)
+    for bad in (
+        {"levels": (0.0,), "scales": (1.0,)},
+        {"scales": (1.0,)},
+        {"scales": (1.0, -1.0)},
+        {"scales": (1.0, np.inf)},
+        {"switches": np.nan},
+        {"rho": 1.0},
+        {"vol_rho": 0.9, "vol_scale": 5.0},
+    ):
+        with pytest.raises(ValueError):
+            Regimes(**bad)
+
+
+def test_shocks_are_sparse_and_steps_persist():
+    rng = np.random.default_rng(7)
+    spikes = np.stack([Shocks(10.0, 5.0).sample(1000, rng) for _ in range(200)])
+    assert np.count_nonzero(spikes) / 200 == pytest.approx(10.0, rel=0.1)
+    steps = np.stack([Shocks(3.0, 1.0, persistent=True).sample(1000, rng) for _ in range(200)])
+    changes = np.count_nonzero(np.diff(steps, axis=1), axis=1)
+    held = np.count_nonzero(steps, axis=1)
+    assert np.mean(changes) == pytest.approx(3.0, rel=0.15) and np.mean(held) > 300
+    assert np.count_nonzero(Shocks(5000.0).sample(1000, rng)) > 990
+    for bad in (-1.0, np.nan):
+        with pytest.raises(ValueError):
+            Shocks(bad)
 
 
 def test_calendar_is_sorted_within_range_and_honors_zero_weights():
