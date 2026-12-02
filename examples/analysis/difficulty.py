@@ -246,6 +246,8 @@ def fit(
 ) -> dict[str, np.ndarray]:
     train = item["train"]
     x = ordinal(item["x"] if only is None else item["x"][only])
+    unobserved = [c for c in x if x[c][train].isna().all()]
+    x = x.assign(**{c: 0.0 for c in unobserved})
     cast = str if item["task"] == "classification" else float
     models = learners(item["task"], rounds)
     if only is not None:
