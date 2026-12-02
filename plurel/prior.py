@@ -150,6 +150,7 @@ HOLIDAY_SCALE = LogRange(0.5, 4.0)
 SPARSE_COLUMN_SHARE = Range(0.5, 0.8)
 SPARSE_OBSERVED = LogRange(0.01, 0.1)
 MISSING_BLOCKS = IntegersRange(1, 3)
+OWN_VALUE_SHARE = Range(0.0, 0.5)
 QUADRATIC_MAX_INPUTS = 20
 FEEDBACK_MODES = ("identity", "index", "center", "function")
 DISTANCE_P = LogRange(0.5, 4.0)
@@ -544,7 +545,9 @@ class TablePrior:
         column_missing_structured_share: Share of those columns that join one of one to three
             blocks instead of going missing at random: a block's columns are all blank on the
             same rows, where an indicator node reading a drawn node is highest, at the rate its
-            first column drew.
+            first column drew. Up to half of the blocks, a share drawn per table, go missing by
+            their first column's own value instead: the indicator reads that column's latent along
+            a drawn direction, so the block is blank where the column is high or low.
         column_derived_share: Share of the numeric columns, copies included and irrelevant ones
             not, that get a derived column besides `column_count`, below 1; past 0 it puts mass on
             tables with none. A third are rank copies, the column's latent plus a little noise, on
@@ -722,8 +725,10 @@ class TablePrior:
         )
         blocks: dict[int, str] = {}
         if sparse:
-            blocks[-1] = self.block(nodes, dims, 1.0 - SPARSE_OBSERVED.draw(rng), len(blocks), rng)
-        count = MISSING_BLOCKS.draw(rng)
+            blocks[-1] = self.block(
+                nodes, self.driver(dims, rng), 1.0 - SPARSE_OBSERVED.draw(rng), rng
+            )
+        count, own = MISSING_BLOCKS.draw(rng), OWN_VALUE_SHARE.draw(rng)
         read = {parent for node in nodes.values() for parent in node.parents}
         irrelevant, taken = self.column_irrelevant_share.draw(rng), 0
         for c in range(width):
@@ -735,21 +740,28 @@ class TablePrior:
             else:
                 i = wide[rng.integers(len(wide))]
             missing: float | str = 0.0
+            owned = None
             if sparse and not unread and rng.random() < sparse:
                 missing = blocks[-1]
             elif rng.random() < self.column_missing_share.draw(rng):
                 missing = self.column_missing_rate.draw(rng)
                 if not unread and rng.random() < self.column_missing_structured_share.draw(rng):
                     j = int(rng.integers(count))
-                    if j not in blocks:
-                        blocks[j] = self.block(nodes, dims, missing, len(blocks), rng)
-                    missing = blocks[j]
+                    if j not in blocks and rng.random() < own:
+                        owned = j
+                    elif j not in blocks:
+                        blocks[j] = self.block(nodes, self.driver(dims, rng), missing, rng)
+                    missing = blocks.get(j, missing)
             if unread:
                 root = Node(noise=self.root_noise.draw(rng), standardize=True)
                 columns[f"col{c}"] = self.coded(self.observe(root, missing, rng), rng)
                 continue
             gains = nodes[f"n{i}"].gains
             column = self.column(i, dims[i], categorical[i], missing, gains, rng)
+            if owned is not None:
+                edge = MatrixEdge(f"col{c}", rng.normal(size=(column.node.dim, 1)))
+                blocks[owned] = self.block(nodes, edge, missing, rng)
+                column = replace(column, missing=blocks[owned])
             mode = str(rng.choice(FEEDBACK_MODES))
             fed = f"n{i}" in feedback or f"n{i}" not in read
             if column.probabilities is not None and not fed and mode != "identity":
@@ -1017,18 +1029,16 @@ class TablePrior:
         family = self.edge_families.without(unfit + exclude).draw(rng)
         return BUILDERS[family](self, parent, d_in, d_out, rng)
 
-    def block(
-        self,
-        nodes: dict[str, Node],
-        dims: list[int],
-        rate: float,
-        k: int,
-        rng: np.random.Generator,
-    ) -> str:
-        """Add an indicator `m{k}` reading a drawn node and a two-class `mb{k}` blanking its top
-        `rate` of rows; returns `mb{k}`."""
+    def driver(self, dims: list[int], rng: np.random.Generator) -> Edge:
+        """A drawn edge from a drawn node to one dimension, which a block's indicator reads."""
         p = int(rng.integers(len(dims)))
-        edge = self.edge(f"n{p}", dims[p], 1, False, rng)
+        return self.edge(f"n{p}", dims[p], 1, False, rng)
+
+    def block(
+        self, nodes: dict[str, Node], edge: Edge, rate: float, rng: np.random.Generator
+    ) -> str:
+        """Add an indicator `m{k}` reading `edge` plus noise and a two-class `mb{k}` of its top `rate`."""
+        k = sum(name[:2] == "mb" for name in nodes)
         noise = Affine(self.node_noise_shapes.draw(rng), scale=self.node_noise_std.draw(rng))
         nodes[f"m{k}"] = Node(edge, noise=noise, standardize=True)
         cut = QuantileEdge(f"m{k}", (1.0 - rate, rate), np.eye(2))
