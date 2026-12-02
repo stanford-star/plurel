@@ -114,6 +114,8 @@ COUNTS = (
 CODE_SPREAD = LogRange(1.0, 100.0)
 HIGH_CARDINALITY = LogIntegersRange(200, 2000)
 ZIPF_EXPONENT = Range(0.5, 1.5)
+SHARE_CONCENTRATION = LogRange(0.5, 5.0)
+SHARE_FLOOR = 0.05
 SPARSE_TABLE_SHARE = 0.05
 GROUPED_SHARE = 0.25
 GROUP_COUNT = LogIntegersRange(5, 500)
@@ -253,10 +255,15 @@ def _levels(count: Range, rng: np.random.Generator) -> int:
 
 
 def _shares(k: int, rare: bool, rng: np.random.Generator) -> np.ndarray:
-    """Shares of a binned column's levels: flat Dirichlet, or if `rare`, at `RARE_SHARE`, a rare
-    event, one level holding 95% to 99.9% of the rows and the others splitting the rest."""
+    """Shares of a binned column's levels: a Dirichlet around Zipf-like shares at a drawn
+    concentration, floored at `SHARE_FLOOR` over `k`, then renormalized, or if `rare`, at
+    `RARE_SHARE`, a rare event, one level holding 95% to 99.9% of the rows and the others splitting
+    the rest."""
     if not rare or rng.random() >= RARE_SHARE:
-        return rng.dirichlet(np.ones(k))
+        shares = np.maximum(
+            rng.dirichlet(SHARE_CONCENTRATION.draw(rng) * k * _zipf(k, rng)), SHARE_FLOOR / k
+        )
+        return shares / shares.sum()
     top = RARE_TOP.draw(rng)
     return rng.permutation(np.append((1.0 - top) * rng.dirichlet(np.ones(k - 1)), top))
 
@@ -508,9 +515,11 @@ class TablePrior:
             and half of those a `subgroup` column nested in it; the mechanism differs by group.
         column_bin_count: Categories of a binned column, from at least two; one binned column in
             a hundred has 200 to 2,000 categories of Zipf-like shares instead. While it can draw
-            two, four in ten of the rest take two outright, so about half are binary flags. Three
-            in a hundred of the rest without missingness are rare events: a category holds 95% to
-            99.9% of the rows.
+            two, four in ten of the rest take two outright, so about half are binary flags. Their
+            shares are drawn around Zipf-like shares in a drawn order, at a concentration of half to
+            five times the categories, so one category tends to lead, and each keeps at least about
+            5% of an even share. Three in a hundred of the rest without missingness are rare
+            events: a category holds 95% to 99.9% of the rows.
             Three times in four, the first binned column of a node feeds its bin back: the node's
             children read each row's bin, as its index, a center along a drawn direction or a
             random function of that center, instead of the node.

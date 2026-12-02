@@ -100,7 +100,9 @@ def boundary(seed: int) -> np.ndarray | None:
     candidates = [
         (column, entry)
         for column, entry in table.columns.items()
-        if getattr(entry, "kind", None) == "categorical" and balanced(frame[column])
+        if getattr(entry, "kind", None) == "categorical"
+        and entry.node.edges
+        and balanced(frame[column])
     ]
     for column, entry in candidates[:COLUMNS]:
         upstream = ancestors(table, entry.node.edges[0].parent)
