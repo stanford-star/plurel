@@ -15,7 +15,7 @@ first 8 of them 5 times more (data seeds 1 to 5). Every dataset gets a profile o
 Then:
 
 1. Mechanism seeds against data seeds: how much each measure moves across generators, against
-   across datasets of one generator, pooled over the 8. Only data can move with the data seed.
+   across datasets of one generator, the median over the 8. Only data can move with the data seed.
 2. Families: how many generators use each noise, source and marginal family the prior offers.
 3. Near-duplicates: generator pairs whose profiles are closer than two datasets of one generator.
 4. Degenerate and collapsed output: constant columns, categoricals with one level, empty tables,
@@ -254,9 +254,10 @@ def survey(generators: list[Schema], rows) -> tuple[pd.DataFrame, dict, pd.DataF
 def spread(
     by_generator: pd.DataFrame, within: dict[int, pd.DataFrame], skip: tuple[str, ...] = ()
 ) -> pd.DataFrame:
-    """Print how much each measure moves across generators and across data seeds, but those in
-    `skip`; check that only data moves with the data seed, and moves more across generators."""
-    pooled = np.sqrt(pd.concat([frame.var() for frame in within.values()], axis=1).mean(axis=1))
+    """Print how much each measure moves across generators and across data seeds, the median
+    generator's, but those in `skip`; check that only data moves with the data seed, and moves
+    more across generators."""
+    pooled = np.sqrt(pd.concat([frame.var() for frame in within.values()], axis=1).median(axis=1))
     pooled = pooled.where(pooled > 1e-9, 0.0)  # rounding left over from equal shares
     moves = pd.DataFrame(
         {
@@ -328,7 +329,7 @@ fingerprints = {str(g.describe()) for g in generators}
 assert len(fingerprints) == GENERATORS, "two mechanism seeds drew the same generator"
 
 print(f"1. Spread (standard deviation) of each measure over {GENERATORS} generators, one dataset")
-print(f"   each, against over {DATA_SEEDS} datasets of one generator, pooled over {REPEATED}:\n")
+print(f"   each, against over {DATA_SEEDS} datasets of one generator, the median of {REPEATED}:\n")
 spread(by_generator, within)
 constant = [m for m in FIXED if by_generator[m].nunique() <= 1]
 print(f"   the same in every generator: {', '.join(constant) or 'none'}\n")
