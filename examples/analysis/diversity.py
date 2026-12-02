@@ -197,9 +197,10 @@ def degenerate(frames: dict[str, pd.DataFrame], described: dict) -> dict[str, in
 
 
 def time_violations(frames: dict[str, pd.DataFrame], described: dict) -> dict[str, int]:
-    """What would leak or dangle in time. Keys into a table with a time column could point at a
-    row from after the event; summaries over events would let a static row see the future; and
-    cutting at the median timestamp must leave every key of the rows kept pointing at a kept row."""
+    """What would leak or dangle in time. A key into a table with a time column must point at a
+    row from no later than its own; summaries over events would let a static row see the future;
+    and cutting at the median timestamp must leave every key of the rows kept pointing at a kept
+    row."""
     events = set(described["events"])
     summaries = [
         (name, cause["summary"])
@@ -217,12 +218,19 @@ def time_violations(frames: dict[str, pd.DataFrame], described: dict) -> dict[st
         name: frame[times[name] <= cut] if name in times else frame
         for name, frame in frames.items()
     }
-    dangling = 0
+    dangling, later = 0, 0
     for key in described["keys"]:
         ids = kept[key["parent"]][described["tables"][key["parent"]]["primary_key"]]
         dangling += int((~kept[key["table"]][key["column"]].dropna().isin(ids)).sum())
+        if key["parent"] in events and key["parent"] != key["table"]:
+            parent = frames[key["parent"]].set_index(
+                described["tables"][key["parent"]]["primary_key"]
+            )
+            pointed = frames[key["table"]][key["column"]]
+            created = parent[described["tables"][key["parent"]]["time_column"]].reindex(pointed)
+            later += int((times[key["table"]].to_numpy() < created.to_numpy()).sum())
     return {
-        "keys into events": sum(key["parent"] in events for key in described["keys"]),
+        "keys to later rows": later,
         "summaries over or into events": sum(a in events or b in events for a, b in summaries),
         "dangling keys after a cut": dangling,
     }
@@ -349,7 +357,7 @@ print("4. Degenerate and collapsed output")
 collapsed(counts)
 
 print("5. Time")
-leaks = counts[["keys into events", "summaries over or into events", "dangling keys after a cut"]]
+leaks = counts[["keys to later rows", "summaries over or into events", "dangling keys after a cut"]]
 for name, column in leaks.items():
     print(f"   {name}: {int(column.sum())}")
 assert (leaks == 0).all().all(), "a key or summary reads the future"

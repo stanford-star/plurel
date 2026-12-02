@@ -13,6 +13,7 @@ from plurel import (
     Normal,
     Numeric,
     PrimaryKey,
+    Real,
     Schema,
     Table,
     Timestamp,
@@ -764,7 +765,7 @@ def test_a_history_reads_the_earlier_rows_of_the_same_parent_in_time():
         History("customer_id", "shock", 1.0)
 
 
-def test_a_burst_key_never_picks_a_parent_created_after_the_row():
+def test_a_key_never_points_at_a_parent_created_after_the_row():
     customers = Table(
         {
             "id": PrimaryKey(),
@@ -773,16 +774,53 @@ def test_a_burst_key_never_picks_a_parent_created_after_the_row():
         }
     )
     later = replace(DEFAULT_CALENDAR, start=pd.Timestamp("2010-01-01"))
-    orders = Table({"when": Column(Node(noise=later), "timestamp")}, time_column="when")
-    key = ForeignKey("customers", BurstLink("when", "rate", created="joined"))
-    schema = wired({"customers": customers, "orders": orders}, (("orders", "customer_id", key),))
-    frames = schema.sample({"customers": 100, "orders": 2000}, seed=0)
-    picked = frames["orders"]["customer_id"].to_numpy()
-    assert (
-        frames["orders"]["when"].to_numpy() >= frames["customers"]["joined"].to_numpy()[picked]
-    ).all()
-    assert frames["customers"]["joined"].rank().to_numpy()[picked].mean() < 45
+    orders = Table(
+        {"when": Column(Node(noise=later), "timestamp"), "taste": Node()}, time_column="when"
+    )
+    tables = {"customers": customers, "orders": orders}
+    marginal = Column(Node(noise=DEFAULT_CALENDAR), "timestamp", marginal=Uniform(6.3e8, 1.7e9))
+    given = Real(pd.date_range("1990-01-01", periods=100, freq="90D"))
+    variants = (
+        (tables, RandomLink()),
+        (tables, HSBMLink((2,), (3,))),
+        (tables, AffinityLink("taste", "rate")),
+        (tables, BurstLink("when", "rate")),
+        (
+            {**tables, "customers": customers.like({**customers.table, "joined": marginal})},
+            RandomLink(),
+        ),
+        (
+            {**tables, "customers": customers.like({**customers.table, "joined": given})},
+            RandomLink(),
+        ),
+    )
+    for declared, link in variants:
+        key = ForeignKey("customers", link, created="joined")
+        schema = wired(declared, (("orders", "customer_id", key),))
+        frames = schema.sample({"customers": 100, "orders": 2000}, seed=0)
+        picked = frames["orders"]["customer_id"].to_numpy()
+        joined = frames["customers"]["joined"].to_numpy()[picked]
+        assert (frames["orders"]["when"].to_numpy() >= joined).all()
+        ranks = frames["customers"]["joined"].rank().to_numpy()[picked]
+        assert declared is not tables or ranks.mean() < 45
     for created in ("nothing", "id"):
-        bad = ForeignKey("customers", BurstLink("when", "rate", created=created))
         with pytest.raises(ValueError, match="creation times"):
-            wired({"customers": customers, "orders": orders}, (("orders", "customer_id", bad),))
+            wired(tables, (("orders", "customer_id", ForeignKey("customers", created=created)),))
+    tasted = ForeignKey("customers", BurstLink("taste", "rate"), created="joined")
+    with pytest.raises(ValueError, match="orders its rows by the time column"):
+        wired(tables, (("orders", "customer_id", tasted),))
+    with pytest.raises(ValueError, match="created gates"):
+        ForeignKey("customers", TreeLink(), created="joined")
+    static = {"customers": customers, "orders": Table({"taste": Node()})}
+    with pytest.raises(ValueError, match="no time column"):
+        wired(static, (("orders", "customer_id", ForeignKey("customers", created="joined")),))
+    with pytest.raises(ValueError, match="created gates"):
+        ForeignKey("customers", unique=True, created="joined")
+    early = replace(DEFAULT_CALENDAR, end=pd.Timestamp("1991-01-01"))
+    first = {
+        **tables,
+        "orders": Table({"when": Column(Node(noise=early), "timestamp")}, time_column="when"),
+    }
+    schema = wired(first, (("orders", "customer_id", ForeignKey("customers", created="joined")),))
+    with pytest.raises(ValueError, match="before any parent"):
+        schema.sample({"customers": 100, "orders": 2000}, seed=0)

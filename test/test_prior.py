@@ -500,8 +500,35 @@ def test_schema_prior_realizes_databases_that_influence_each_other_both_ways():
         for table, count in rows.items():
             low, high = (60, 120) if table in referenced else (300, 600)
             assert low <= count <= high
-            assert (table in referenced) == (schema.tables[table].time_column is None)
+            scm = schema.tables[table]
+            assert table in referenced or scm.time_column == "time"
+            assert scm.time_column or not any(n.startswith("time") for n in scm.nodes)
         frames, latents = schema.sample_with_latents(rows, seed=seed)
+        for table, scm in schema.tables.items():
+            timed = [fk for fk in bound(schema) if fk.table == table]
+            timed = [fk for fk in timed if schema.tables[fk.parent].time_column]
+            assert scm.time_column or not timed
+            if timed:
+                seen.add("timed parent" if len(timed) == 1 else "timed parents")
+                assert scm.nodes["time"].op == "max"
+                assert {e.parent for e in scm.nodes["time"].edges} == {
+                    f"time_{fk.column}" for fk in timed
+                }
+                latest = np.datetime64(0, "ns")
+                for fk in timed:
+                    assert fk.nullable == 0.0 and fk.parent != table
+                    (edge,) = scm.nodes[f"time_{fk.column}"].edges
+                    assert edge.parent == Foreign(fk.column, "time")
+                    parent_time = frames[fk.parent]["time"].to_numpy()[frames[table][fk.column]]
+                    assert (frames[table]["time"].to_numpy() >= parent_time).all()
+                    latest = np.maximum(latest, parent_time)
+                if scm.nodes["time"].noise is None:
+                    seen.add("same time")
+                    assert (frames[table]["time"].to_numpy() == latest).all()
+                if table in referenced:
+                    seen.add("timed chain")
+            if len(scm.fkeys) > 1 and set(frames[table]) == {*scm.fkeys, "time"}:
+                seen.add("bridge")
         assert all(len(frames[t]) == n for t, n in rows.items())
         pairs = [(fk.table, fk.parent) for fk in bound(schema)]
         if len(pairs) > len(set(pairs)):
@@ -525,7 +552,9 @@ def test_schema_prior_realizes_databases_that_influence_each_other_both_ways():
                 seen.add("affinity")
                 for side, node in ((table, fk.link.child), (fk.parent, fk.link.parent)):
                     anchor, *clock = schema.tables[side].nodes[node].parents
-                    assert clock == (["clock"] if schema.tables[side].time_column else [])
+                    timed = schema.tables[side].time_column is not None
+                    calendar = timed and not schema.tables[side].nodes["time"].edges
+                    assert clock == (["clock"] if calendar else [])
                     for source in (anchor, *clock):
                         assert not schema.tables[side].nodes[source].parents
                         assert (side, source) not in schema.crossings
@@ -535,6 +564,9 @@ def test_schema_prior_realizes_databases_that_influence_each_other_both_ways():
                         assert isinstance(schema.tables[side].nodes["clock"].noise, TimeSeries)
         for (table, name), edges in schema.crossings.items():
             scm = schema.tables[table]
+            if name.startswith("time_"):
+                assert scm.time_column and edges == (ReadEdge(Foreign(name[5:], "time")),)
+                continue
             assert name[0] in "nm" and name[1:].isdigit() or name.startswith("via_")
             for tail in (edge.parent for edge in edges):
                 if isinstance(tail, Summary):
@@ -560,10 +592,22 @@ def test_schema_prior_realizes_databases_that_influence_each_other_both_ways():
                         seen.add("self")
                         assert scm.time_column is None
         db = create_database(schema, frames)
-        cut = db.upto(db.min_timestamp + (db.max_timestamp - db.min_timestamp) / 2)
-        for table in cut.table_dict.values():
-            for column, parent in table.fkey_col_to_pkey_table.items():
-                assert table.df[column].dropna().lt(len(cut.table_dict[parent].df)).all()
+        for share in np.linspace(0.05, 0.95, 7):
+            cut = db.upto(db.min_timestamp + (db.max_timestamp - db.min_timestamp) * share)
+            for table in cut.table_dict.values():
+                for column, parent in table.fkey_col_to_pkey_table.items():
+                    assert table.df[column].dropna().lt(len(cut.table_dict[parent].df)).all()
+        entities = [t for t in sorted(referenced) if schema.tables[t].time_column is not None]
+        for table in entities if seed % 3 == 0 else []:
+            above, stack = {table}, [table]
+            while stack:
+                child = stack.pop()
+                found = {fk.parent for fk in bound(schema) if fk.table == child} - above
+                above |= found
+                stack += found
+            more = {t: n if t in above else 2 * n for t, n in rows.items()}
+            again = schema.sample(more, seed=seed)
+            pd.testing.assert_frame_equal(again[table], frames[table])
     assert seen == {
         "gather",
         "aggregate",
@@ -576,6 +620,11 @@ def test_schema_prior_realizes_databases_that_influence_each_other_both_ways():
         "burst",
         "history",
         "history over two keys",
+        "timed parent",
+        "timed parents",
+        "timed chain",
+        "same time",
+        "bridge",
     }
 
 
@@ -641,10 +690,17 @@ def test_schema_prior_knobs_switch_cross_table_structure_off():
         fk_duplicate_share=Range(0.0, 0.0),
         link_affinity_share=Range(0.0, 0.0),
         link_burst_share=Range(0.0, 0.0),
+        timed_share=Range(0.0, 0.0),
+        bridge_share=Range(0.0, 0.0),
     )
     for seed in range(8):
         schema = quiet.realize(seed)
         assert not schema.crossings
+        referenced = {fk.parent for fk in bound(schema)}
+        assert all(set(scm.columns) - {*scm.fkeys, "time"} for scm in schema.tables.values())
+        assert all(
+            (scm.time_column is None) == (t in referenced) for t, scm in schema.tables.items()
+        )
         links = [type(fk.link) for fk in schema.keys.values()]
         assert AffinityLink not in links and BurstLink not in links
         assert len({(fk.table, fk.parent) for fk in bound(schema)}) == len(bound(schema))
@@ -669,6 +725,7 @@ def test_schema_prior_edge_cases():
         table_prior=TablePrior(node_count=IntegersRange(1, 2)),
         self_reference_share=Range(1.0, 1.0),
         gather_count=IntegersRange(3, 3),
+        timed_share=Range(0.0, 0.0),
     )
     for seed in range(12):
         schema = tiny.realize(seed)
@@ -920,7 +977,9 @@ def test_event_tables_are_seasonal_in_the_calendar_time_of_their_rows():
             seasons = [
                 e for node in scm.nodes.values() for e in node.edges if isinstance(e, SeasonEdge)
             ]
-            assert bool(seasons) == (scm.time_column is not None)
+            timed = scm.time_column is not None
+            calendar = timed and not scm.nodes["time"].edges and len(scm.nodes) > 1
+            assert bool(seasons) == calendar
             assert all(e.parent == scm.time_column for e in seasons)
     static = TablePrior(root_series_share=Range(0.0, 0.0))
     for seed in range(20):
@@ -933,7 +992,11 @@ def test_event_tables_of_a_database_share_a_span_and_draw_their_own_volume():
     prior, seen = SchemaPrior(**SMALL), 0
     for seed in range(8):
         schema = prior.realize(seed)
-        calendars = [scm.nodes["time"].noise for scm in schema.tables.values() if scm.time_column]
+        calendars = [
+            scm.nodes["time"].noise
+            for scm in schema.tables.values()
+            if scm.time_column and not scm.nodes["time"].edges
+        ]
         assert len({(c.start, c.end) for c in calendars}) == 1
         assert all(c.wander is not None and np.isfinite(c.growth) for c in calendars)
         for scm in schema.tables.values():

@@ -42,7 +42,7 @@ from plurel.graph import (
     Recorded,
     Summary,
 )
-from plurel.links import Link, NodeLink, RandomLink
+from plurel.links import Link, NodeLink, RandomLink, TreeLink
 from plurel.random import Range
 
 Weight = float | Range
@@ -694,7 +694,12 @@ class ForeignKey(Drawable):
     columns, points no two rows that agree on those keys or categoricals at the same parent, so
     the pair is unique, as in a table of enrollments. A row blank in one of them is free, as SQL
     treats nulls; a group with more rows than parents to give them raises. Which options combine
-    is in the README's "Foreign key options at a glance"."""
+    is in the README's "Foreign key options at a glance".
+
+    `created` names the parent's timestamp column, or a hidden node in epoch seconds, holding
+    each row's creation time: a drawn link then points each row only at parents created at or
+    before the time in this table's time column, and a row with no such parent, or no time,
+    raises."""
 
     parent: str
     link: Link | NodeLink = RandomLink()
@@ -706,6 +711,7 @@ class ForeignKey(Drawable):
     counts: Counts | None = None
     unique: bool | str | tuple[str, ...] = False
     unmatched: Literal["raise", "null"] = "raise"
+    created: str | None = None
 
     @property
     def together(self) -> tuple[str, ...]:
@@ -725,6 +731,12 @@ class ForeignKey(Drawable):
         if self.counts is not None and (self.match or self.prefer or self.nullable or self.unique):
             raise ValueError(
                 "counts give every child its parent: no match, prefer, nullable or unique"
+            )
+        gated = reads or self.unique or self.values is not None or isinstance(self.link, TreeLink)
+        if self.created is not None and gated:
+            raise ValueError(
+                "created gates the parents a link draws: no match, prefer, counts, unique, values"
+                " or tree link"
             )
         if self.unmatched not in ("raise", "null"):
             raise ValueError('unmatched is "raise" or "null"')

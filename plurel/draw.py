@@ -11,7 +11,7 @@ import pandas as pd
 from plurel.columns import Column
 from plurel.declare import CODE, ForeignKey
 from plurel.graph import AGGREGATES, COMPLETE, Edge, Foreign, History, Node, Recorded, Summary
-from plurel.links import NodeLink, counted, distinct, joint_codes, matched, repeats
+from plurel.links import Gate, NodeLink, counted, distinct, joint_codes, matched, repeats
 from plurel.random import lane
 
 
@@ -218,11 +218,10 @@ class Run:
                 self.latents[table][fk.link.child],
                 self.latents[fk.parent][fk.link.parent],
             )
-            created = getattr(fk.link, "created", None)
-            when = {} if created is None else {"created": self.latents[fk.parent][created][:, 0]}
-            drawn = fk.link.between(child, parent, stream, **when)
+            drawn = fk.link.between(child, parent, stream, **self.gate(table, fk))
         else:
-            drawn = np.asarray(fk.link.sample(rows[table], rows[fk.parent], stream))
+            gate = self.gate(table, fk)
+            drawn = np.asarray(fk.link.sample(rows[table], rows[fk.parent], stream, **gate))
         if drawn.shape != (rows[table],) or not np.issubdtype(drawn.dtype, np.integer):
             raise ValueError(f"link {column!r} must return one integer per child row")
         if len(drawn) and (drawn.min() < -1 or drawn.max() >= rows[fk.parent]):
@@ -231,6 +230,16 @@ class Run:
         if fk.nullable:
             indices[stream.random(len(indices)) < fk.nullable] = -1
         return indices
+
+    def gate(self, table: str, fk: ForeignKey) -> dict[str, Gate]:
+        """The creation gate a key's link draws through, if it has one."""
+        if fk.created is None:
+            return {}
+        times = self.recorded[table][self.schema.tables[table].time_column]
+        parent, created = self.schema.created(fk)
+        if isinstance(created, Recorded):
+            return {"gate": Gate.created(times, self.recorded[parent][created.column])}
+        return {"gate": Gate.created(times, self.latents[parent][created][:, 0])}
 
     def given(self, table: str, column: str, fk: ForeignKey) -> np.ndarray:
         """Row positions in the parent of given key values; a blank points at nothing."""

@@ -46,7 +46,16 @@ from plurel.distributions import (
     Uniform,
 )
 from plurel.graph import History, Recorded, Summary
-from plurel.links import AffinityLink, BurstLink, HSBMLink, Link, NodeLink, RandomLink, TreeLink
+from plurel.links import (
+    AffinityLink,
+    BurstLink,
+    Gate,
+    HSBMLink,
+    Link,
+    NodeLink,
+    RandomLink,
+    TreeLink,
+)
 from plurel.prior import (
     Choices,
     IntegersRange,
@@ -82,6 +91,7 @@ __all__ = [
     "Exponential",
     "ForeignKey",
     "Gamma",
+    "Gate",
     "Grid",
     "Gumbel",
     "HSBMLink",
