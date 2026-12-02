@@ -9,6 +9,10 @@ here.
 
 PluRel v2 is under active development toward a v2-alpha release.
 
+- **Moves draws** of `TablePrior` and `SchemaPrior`: flat columns are rare. The default
+  `column_marginals` draws its uniform, U-shaped beta and two-mode marginals at a weight of 0.1
+  each instead of 1.0 and 0.7, and its uniform integer count on 18 to 77 becomes a humped one: a
+  normal of mean 45 and deviation 15, rounded and clipped to 18 to 90 (`Bounded`).
 - **Moves draws** of `SchemaPrior`: observed columns read their parents directly. Two new knobs,
   `readout_share` (default `Range(0.5, 1.0)`) and `readout_weight` (default
   `LogRange(0.5, 2.0)`): that share of the columns that read drawn nodes, in a table with keys to

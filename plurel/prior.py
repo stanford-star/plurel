@@ -16,6 +16,7 @@ from plurel.distributions import (
     AutoRegressive,
     Ball,
     Beta,
+    Bounded,
     Calendar,
     Correlated,
     Cycle,
@@ -107,7 +108,8 @@ SPIKE_TOP = Range(0.2, 0.95)
 COUNTS = (
     *(Poisson(mean) for mean in (1.0, 4.0, 15.0, 60.0)),
     *(NegativeBinomial(r, p) for r, p in ((1.0, 0.3), (0.7, 0.05), (2.0, 0.02))),
-    *(Affine(Grid(k), (k - 1) / 2.0 + low) for k, low in ((5, 1), (10, 0), (60, 18))),
+    *(Affine(Grid(k), (k - 1) / 2.0 + low) for k, low in ((5, 1), (10, 0))),
+    Bounded(Normal(), 45.0, 15.0, 18.0, 90.0, 1.0),
 )
 CODE_SPREAD = LogRange(1.0, 100.0)
 HIGH_CARDINALITY = LogIntegersRange(200, 2000)
@@ -519,9 +521,9 @@ class TablePrior:
             standardized projection.
         column_marginals: Marginal a numeric column is rank-mapped onto; None keeps the latent,
             a mixture with a wide component gives outliers, a `Grid` gives a coarse column of a
-            few ordered levels, Cauchy and a wide lognormal very heavy tails, two separated modes
-            or a U-shaped beta flat ones, and Poisson, negative binomial and uniform integer
-            marginals counts.
+            few ordered levels, Cauchy and a wide lognormal very heavy tails, and Poisson, negative
+            binomial, few-level uniform and clipped normal integer marginals counts. Flat ones,
+            uniform, U-shaped beta or two separated modes, are rare.
         column_point_mass_share: Share of the numeric columns whose drawn marginal, the latent's
             normal scores if None, is mixed with a point mass at zero of weight 20% to 95%, the
             spikes below those of rare events; past 0 it puts mass on tables with none.
@@ -654,8 +656,8 @@ class TablePrior:
             *FLAT,
             *COUNTS,
         ),
-        (3.0, 1.0, 1.0, 1.0, 1.0, 1.0, 0.7, 0.7, 0.7, 0.7, 0.7, 0.5, 0.4, 0.4, 0.4, 0.4)
-        + (0.7, 0.7, 0.7, 0.7)
+        (3.0, 1.0, 0.1, 1.0, 1.0, 1.0, 0.7, 0.7, 0.7, 0.7, 0.7, 0.5, 0.4, 0.4, 0.4, 0.4)
+        + (0.7, 0.7, 0.1, 0.1)
         + (0.8,) * len(COUNTS),
     )
     column_point_mass_share: Range = Range(-0.3, 0.6)
