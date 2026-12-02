@@ -99,7 +99,7 @@ CALENDARS = (
 )
 OUTLIERS = Mixture((Normal(), Normal(0.0, 8.0)), (0.97, 0.03))
 COARSE = (Grid(2), Grid(3), Grid(5, 0.5), Grid(8, 0.25))
-HEAVY = (StudentT(1.0), LogNormal(0.0, 2.0))
+HEAVY = (StudentT(1.0), LogNormal(0.0, 2.0), Pareto(2.0))
 FLAT = (Mixture((Normal(-1.5, 0.5), Normal(1.5, 0.5))), Beta(0.5, 0.5))
 HIGH_CARDINALITY_SHARE = 0.01
 BINARY_SHARE = 0.4
@@ -523,11 +523,14 @@ class TablePrior:
             derived column, and is missing only at random; past 0 it puts mass on tables with none.
         column_noise_std: Standard deviation of the noise of a projected column, relative to its
             standardized projection.
-        column_marginals: Marginal a numeric column is rank-mapped onto; None keeps the latent,
-            a mixture with a wide component gives outliers, a `Grid` gives a coarse column of a
-            few ordered levels, Cauchy and a wide lognormal very heavy tails, and Poisson, negative
-            binomial, few-level uniform and clipped normal integer marginals counts. Flat ones,
-            uniform, U-shaped beta or two separated modes, are rare.
+        column_marginals: Marginal a numeric column is rank-mapped onto, outside
+            `column_heavy_share`; None keeps the latent, a mixture with a wide component gives
+            outliers, a `Grid` gives a coarse column of a few ordered levels, and Poisson,
+            negative binomial, few-level uniform and clipped normal integer marginals counts.
+            Flat ones, uniform, U-shaped beta or two separated modes, are rare.
+        column_heavy_share: Share of the numeric columns on a very heavy-tailed marginal instead,
+            Cauchy, a lognormal of sigma 2 or a Pareto of shape 2; past 0 it puts mass on
+            tables with none, so very heavy tails are an event of some tables, not of every one.
         column_point_mass_share: Share of the numeric columns whose drawn marginal, the latent's
             normal scores if None, is mixed with a point mass at zero of weight 20% to 95%, the
             spikes below those of rare events; past 0 it puts mass on tables with none.
@@ -651,7 +654,6 @@ class TablePrior:
             Normal(),
             Uniform(),
             LogNormal(),
-            Pareto(2.0),
             Exponential(),
             Laplace(),
             StudentT(4.0),
@@ -660,14 +662,13 @@ class TablePrior:
             NegativeBinomial(3.0, 0.4),
             OUTLIERS,
             *COARSE,
-            *HEAVY,
             *FLAT,
             *COUNTS,
         ),
-        (3.0, 1.0, 0.1, 1.0, 1.0, 1.0, 0.7, 0.7, 0.7, 0.7, 0.7, 0.5, 0.4, 0.4, 0.4, 0.4)
-        + (0.7, 0.7, 0.1, 0.1)
+        (3.0, 1.0, 0.1, 1.0, 1.0, 0.7, 0.7, 0.7, 0.7, 0.7, 0.5, 0.4, 0.4, 0.4, 0.4, 0.1, 0.1)
         + (0.8,) * len(COUNTS),
     )
+    column_heavy_share: Range = Range(-1.0, 0.5)
     column_point_mass_share: Range = Range(-0.3, 0.6)
     column_binned_share: Range = Range(-0.4, 1.1)
     column_bin_count: Range = LogIntegersRange(2, 50)
@@ -1221,8 +1222,9 @@ class TablePrior:
         return Column(node, marginal=self.marginal(rng), missing=missing)
 
     def marginal(self, rng: np.random.Generator) -> Distribution | None:
-        """A drawn marginal, at `column_point_mass_share` with a point mass at zero."""
-        drawn = self.column_marginals.draw(rng)
+        """A drawn marginal, very heavy at `column_heavy_share`, at `column_point_mass_share` with zero."""
+        heavy = rng.random() < self.column_heavy_share.draw(rng)
+        drawn = HEAVY[rng.integers(len(HEAVY))] if heavy else self.column_marginals.draw(rng)
         if rng.random() >= self.column_point_mass_share.draw(rng):
             return drawn
         top = SPIKE_TOP.draw(rng)

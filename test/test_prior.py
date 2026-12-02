@@ -55,6 +55,7 @@ from plurel.links import RETURN_SPANS, AffinityLink, BurstLink, TreeLink
 from plurel.prior import (
     CALENDARS,
     COUNTS,
+    HEAVY,
     LEAST_ROWS,
     LIFE,
     Choices,
@@ -937,6 +938,8 @@ def test_coded_and_count_columns_record_integers():
         column_binned_share=Range(0.0, 0.0),
         column_derived_share=Range(0.0, 0.0),
         column_marginals=Choices(COUNTS),
+        column_heavy_share=Range(-1.0, 0.0),
+        column_simplex_share=0.0,
     )
     checked = 0
     for seed in range(10):
@@ -1005,6 +1008,38 @@ def test_point_mass_columns_hold_their_drawn_share_at_zero():
     assert not any(point_masses(off.realize(seed)) for seed in range(30))
 
 
+def heavy_marginals(scm):
+    heavy = []
+    for column in scm.columns.values():
+        if column.kind != "numeric":
+            continue
+        marginal = column.marginal
+        if isinstance(marginal, Mixture) and marginal.components[0] == Normal(0.0, 0.0):
+            marginal = marginal.components[1]
+        heavy.append(marginal in HEAVY)
+    return heavy
+
+
+def test_very_heavy_tails_are_an_event_of_some_tables():
+    drawn = [heavy_marginals(TablePrior().realize(seed)) for seed in range(60)]
+    assert 10 < sum(any(h) for h in drawn) < 45
+    off = TablePrior(column_heavy_share=Range(-1.0, 0.0))
+    assert not any(any(heavy_marginals(off.realize(seed))) for seed in range(30))
+    every = TablePrior(
+        column_heavy_share=Range(1.0, 1.0),
+        column_binned_share=Range(-1.0, -1.0),
+        column_derived_share=Range(-1.0, -1.0),
+        column_simplex_share=0.0,
+    )
+    kurtosis = []
+    for seed in range(5):
+        scm = every.realize(seed)
+        assert all(heavy_marginals(scm))
+        frame = scm.sample(2000, seed=seed).select_dtypes("number").drop(columns="id")
+        kurtosis += list(frame.kurt())
+    assert np.mean(np.array(kurtosis) > 20) > 0.7
+
+
 def test_sparse_tables_coarse_high_cardinality_and_rare_event_columns_appear():
     sparse, sparse_columns, coarse, wide, binary, rare = 0, 0, 0, 0, 0, 0
     tops, targets = [], []
@@ -1049,6 +1084,7 @@ def test_sparse_tables_coarse_high_cardinality_and_rare_event_columns_appear():
     assert seen.mean().max() <= 0.1 and (seen.eq(seen.iloc[:, 0], axis=0)).all().all()
     coarse_only = TablePrior(
         column_marginals=Choices((Grid(3),)),
+        column_heavy_share=Range(-1.0, 0.0),
         column_coded_share=Range(0, 0),
         column_derived_share=Range(0, 0),
     )
