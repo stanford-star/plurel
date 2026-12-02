@@ -9,6 +9,11 @@ here.
 
 PluRel v2 is under active development toward a v2-alpha release.
 
+- **Moves draws** of `TablePrior` and `SchemaPrior`: irrelevant columns. A new knob,
+  `column_irrelevant_share` (default `Range(-1.5, 0.5)`, so most tables have none), makes
+  a share of the `column_count` columns read a fresh root of a drawn `root_noise` that no node,
+  key or derived column reads, i.i.d. over the rows; they are binned, coded and rank-mapped like
+  any other column, and missing only at random.
 - **Moves draws** of `SchemaPrior`: observed columns depend more on related tables, one and two
   keys away.
   - New knob `gather_observed_share` (0.5 to 1): on that share of the keys, gathers and summaries

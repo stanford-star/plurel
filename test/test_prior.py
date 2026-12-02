@@ -269,7 +269,7 @@ def test_table_prior_columns_read_the_hidden_blocks():
         scm = TablePrior().realize(seed, time=seed % 2 == 1)
         latents = scm.sample_with_latents(2000, seed=seed)[1]
         for name, column in scm.columns.items():
-            if column.kind == "key" or name == "time" or _derived(name):
+            if column.kind == "key" or not column.node.parents or _derived(name):
                 continue
             assert column.node.parents[0] in scm.hidden
             block, edge = latents[column.node.parents[0]], column.node.edges[0]
@@ -290,6 +290,7 @@ def test_table_prior_columns_past_the_slots_are_projections():
         node_categorical_share=Range(0.0, 0.0),
         column_count=IntegersRange(10, 10),
         column_derived_share=Range(0.0, 0.0),
+        column_irrelevant_share=Range(0.0, 0.0),
     )
     for seed in range(5):
         scm = prior.realize(seed)
@@ -344,7 +345,7 @@ def test_missing_blocks_blank_their_columns_where_their_indicator_is_highest():
         frame, latents = scm.sample_with_latents(2000, seed=seed)
         blocks: dict[str, list[str]] = {}
         for name, column in scm.columns.items():
-            if column.kind != "key" and name != "group":
+            if column.kind != "key" and name != "group" and column.node.parents:
                 blocks.setdefault(column.missing, []).append(name)
         sparse = any(observed(scm, column) <= 0.1 for column in scm.columns.values())
         assert all(isinstance(block, str) for block in blocks) and len(blocks) <= 3 + sparse
@@ -370,7 +371,7 @@ def test_columns_of_a_prior_table_read_distinct_slots():
             (column.node.edges[0].parent, column.node.edges[0].slot)
             for name, column in scm.columns.items()
             if column.kind != "key"
-            and name != "time"
+            and column.node.parents
             and not _derived(name)
             and isinstance(column.node.edges[0], ReadEdge)
         ]
@@ -724,7 +725,7 @@ def test_derived_columns_are_near_copies_and_ratios_of_other_columns():
                 assert scm.columns[source].kind == "numeric"
                 same += column.marginal == scm.columns[source].marginal
                 copies.append(frame[name].corr(frame[source], method="spearman"))
-    assert ratios > 30 and len(copies) > 60 and np.median(copies) > 0.95
+    assert ratios > 30 and len(copies) > 60 and np.nanmedian(copies) > 0.95
     assert len(copies) / 5 < same < len(copies)
     off = TablePrior(column_derived_share=Range(0.0, 0.0))
     assert not any(_derived(n) for s in range(20) for n in off.realize(s).table)
@@ -764,6 +765,35 @@ def test_coded_and_count_columns_record_integers():
     assert checked > 10_000
 
 
+def test_irrelevant_columns_read_unread_roots_across_a_schema():
+    correlations = []
+    for seed in range(8):
+        scm = TablePrior(column_irrelevant_share=Range(1.0, 1.0)).realize(seed)
+        observed = [n for n, c in scm.columns.items() if c.kind != "key" and n != "group"]
+        assert all(not scm.columns[n].node.parents for n in observed)
+        assert not any(n in node.parents for node in scm.nodes.values() for n in observed)
+        frame = scm.sample(800, seed=seed)[observed].apply(lambda s: s.astype("category").cat.codes)
+        ranks = frame.rank().corr().to_numpy()
+        correlations += list(np.abs(ranks[np.triu_indices(len(observed), 1)]))
+    assert np.nanmean(correlations) < 0.05
+    some = SchemaPrior(table_prior=TablePrior(column_irrelevant_share=Range(0.5, 0.5)))
+    for seed in range(4):
+        schema = some.realize(seed)
+        assert any(
+            not c.node.parents
+            for t in schema.tables.values()
+            for c in t.columns.values()
+            if c.kind != "key"
+        )
+        schema.sample(some.rows(schema, seed), seed=seed)
+    none = TablePrior(column_irrelevant_share=Range(0.0, 0.0))
+    for seed in range(10):
+        scm = none.realize(seed, time=True)
+        assert all(
+            c.node.parents for n, c in scm.columns.items() if c.kind != "key" and n != "time"
+        )
+
+
 def test_sparse_tables_coarse_high_cardinality_and_rare_event_columns_appear():
     sparse, sparse_columns, coarse, wide, binary, rare = 0, 0, 0, 0, 0, 0
     tops, targets = [], []
@@ -785,8 +815,9 @@ def test_sparse_tables_coarse_high_cardinality_and_rare_event_columns_appear():
         if rares:
             assert (scm.sample(100, seed=seed)[rares].nunique() > 1).all(), seed
             frame = scm.sample(2000, seed=seed)[rares]
-            tops += [frame[n].value_counts(normalize=True).max() for n in rares]
-            targets += [max(scm.columns[n].probabilities) for n in rares]
+            continuous = [n for n in rares if scm.columns[n].node.parents]
+            tops += [frame[n].value_counts(normalize=True).max() for n in continuous]
+            targets += [max(scm.columns[n].probabilities) for n in continuous]
     assert sparse >= 3 and sparse_columns >= 6 and coarse > 50 and wide > 15
     assert binary > 1000 and rare > 18
     assert abs(np.mean(tops) - np.mean(targets)) < 0.002
