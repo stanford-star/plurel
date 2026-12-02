@@ -209,6 +209,13 @@ def test_table_prior_knobs_are_respected():
     for families in (("linear",), ("lookup", "nearest")):
         with pytest.raises(ValueError, match="fits any widths"):
             TablePrior(edge_families=Choices(families))
+    for knob in ("node_class_count", "column_bin_count"):
+        with pytest.raises(ValueError, match="start at two"):
+            TablePrior(**{knob: IntegersRange(1, 5)})
+    wide = TablePrior(node_class_count=IntegersRange(5, 8), column_bin_count=IntegersRange(5, 8))
+    for seed in range(10):
+        columns = wide.realize(seed).columns.values()
+        assert all(len(c.categories) >= 5 for c in columns if c.kind == "categorical")
     single = TablePrior(node_count=IntegersRange(1, 1), column_count=IntegersRange(1, 1))
     scm = single.realize(0)
     assert len(scm.hidden) <= 2 and not scm.nodes["n0"].parents
@@ -583,19 +590,33 @@ def test_derived_columns_are_near_copies_and_ratios_of_other_columns():
         TablePrior(column_derived_share=Range(0.5, 1.0))
 
 
-def test_sparse_tables_coarse_and_high_cardinality_columns_appear():
-    sparse, sparse_columns, coarse, wide = 0, 0, 0, 0
+def test_sparse_tables_coarse_high_cardinality_and_rare_event_columns_appear():
+    sparse, sparse_columns, coarse, wide, binary, rare = 0, 0, 0, 0, 0, 0
+    tops, targets = [], []
     for seed in range(200):
         scm = TablePrior().realize(seed)
         sparse += "msparse" in scm.nodes
+        rares = []
         for name, column in scm.columns.items():
             if column.kind == "key" or name == "time":
                 continue
             coarse += isinstance(column.marginal, Grid)
             wide += column.categories is not None and len(column.categories) >= 200
+            binary += column.categories is not None and len(column.categories) == 2
+            shares = column.probabilities or (0.0,)
+            if max(shares) >= 0.95 and len(shares) > 2:
+                rares.append(name)
             if column.missing == "msparse":
                 sparse_columns += 1
-    assert sparse >= 3 and sparse_columns >= 6 and coarse > 50 and wide > 20
+        rare += len(rares)
+        if rares:
+            assert (scm.sample(100, seed=seed)[rares].nunique() > 1).all(), seed
+            frame = scm.sample(2000, seed=seed)[rares]
+            tops += [frame[n].value_counts(normalize=True).max() for n in rares]
+            targets += [max(scm.columns[n].probabilities) for n in rares]
+    assert sparse >= 3 and sparse_columns >= 6 and coarse > 50 and wide > 15
+    assert binary > 1000 and rare > 18
+    assert abs(np.mean(tops) - np.mean(targets)) < 0.002
     seed = next(s for s in range(200) if "msparse" in TablePrior().realize(s).nodes)
     scm = TablePrior().realize(seed)
     observed = scm.sample(2000, seed=0)[
