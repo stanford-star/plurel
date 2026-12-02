@@ -6,6 +6,7 @@ from plurel.distributions import Pareto, Uniform
 from plurel.links import (
     AffinityLink,
     BurstLink,
+    Gate,
     HSBMLink,
     Link,
     NodeLink,
@@ -300,13 +301,31 @@ def test_burst_links_time_each_parents_rows_in_bursts_and_spans():
     with pytest.raises(ValueError, match="no parent rows"):
         BurstLink("t", "r").between(times, rates[:0], rng)
     never = BurstLink("t", "r", on_share=0.01, switching=0.01, periods=4)
-    with pytest.raises(ValueError, match="no parent with weight is created and on"):
+    with pytest.raises(ValueError, match="no parent with weight"):
         never.between(times, rates[:2], np.random.default_rng(0))
-    created = rng.uniform(0.0, 1e6, 400)
-    created[0] = 0.0
-    born = bursty.between(times, rates, rng, created=created)
-    assert (times[:, 0] >= created[born]).all() and len(np.unique(born)) > 300
-    with pytest.raises(ValueError, match="no parent with weight is created"):
-        bursty.between(times, rates, rng, created=np.full(400, 2e6))
-    with pytest.raises(ValueError, match="one creation time"):
-        bursty.between(times, rates, rng, created=created[:5])
+
+
+def test_every_link_points_each_row_only_at_parents_created_by_its_time():
+    rng = np.random.default_rng(0)
+    times = np.sort(rng.uniform(0.0, 1e6, 3000))
+    created = np.r_[0.0, rng.uniform(0.0, 1e6, 399)]
+    gate = Gate.created(times, created)
+    nodes = rng.normal(size=(3000, 2)), rng.normal(size=(400, 2))
+    drawn = {
+        "random": RandomLink().sample(3000, 400, rng, gate),
+        "hsbm": HSBMLink((2, 3), (2, 2), popularity=Pareto(2.5)).sample(3000, 400, rng, gate),
+        "affinity": AffinityLink("c", "p", 2.0).between(*nodes, rng, gate),
+        "burst": BurstLink("t", "r", 0.5, 0.8, 3.0).between(
+            times[:, None], nodes[1][:, :1], rng, gate
+        ),
+    }
+    for name, picks in drawn.items():
+        assert (times >= created[picks]).all(), name
+        assert len(np.unique(picks)) > 200, name
+        assert np.corrcoef(times, created[picks])[0, 1] > 0.3, name
+    with pytest.raises(ValueError, match="before any parent"):
+        Gate.created(times, created + times[0] + 1.0)
+    with pytest.raises(ValueError, match="every row's time"):
+        Gate.created(np.r_[np.nan, times], created)
+    with pytest.raises(ValueError, match="no creation gate"):
+        TreeLink().sample(400, 400, rng, Gate.every(400, 400))

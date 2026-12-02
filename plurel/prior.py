@@ -173,6 +173,12 @@ DERIVATIONS = ("ratio", "copy", "transform")
 COPY_NOISE = LogRange(0.01, 0.3)
 WANDER_RHO = Range(0.8, 0.99)
 SEASON_RATE = LogRange(0.2, 1.0)
+TIME = "time"
+LAG_SAME_SHARE = 0.5
+LAG_LONGEST = LogRange(0.001, 1.0)
+LAG_ALPHA = LogRange(0.05, 2.0)
+LAG_BETA = LogRange(1.0, 10.0)
+LAG_ZERO_SHARE = Range(0.05, 0.6)
 
 
 def _ratio(numerator: np.ndarray, denominator: np.ndarray) -> np.ndarray:
@@ -697,8 +703,8 @@ class TablePrior:
         if time and self.root_series_share.high > 0:
             season = self.seasons(nodes, rng)
         if time:
-            columns["time"] = Column(Node(noise=self.calendar(season, rng)), "timestamp")
-        return Table({**nodes, **columns}, time_column="time" if time else None)
+            columns[TIME] = Column(Node(noise=self.calendar(season, rng)), "timestamp")
+        return Table({**nodes, **columns}, time_column=TIME if time else None)
 
     def node(
         self,
@@ -830,7 +836,7 @@ class TablePrior:
         for name in series + drawn or [str(rng.choice(summing))]:
             node = nodes[name]
             direction = rng.normal(0.0, SEASON_EFFECT.draw(rng), node.dim)
-            edge = SeasonEdge("time", season, tuple(float(d) for d in direction))
+            edge = SeasonEdge(TIME, season, tuple(float(d) for d in direction))
             if name in series:
                 nodes[f"r{name[1:]}"] = Node(dim=node.dim, noise=node.noise)
                 raw = ReadEdge(f"r{name[1:]}", dim=node.dim)
@@ -1148,11 +1154,15 @@ class SchemaPrior:
     first and keys never read a node downstream of one, so the node graph across tables stays
     acyclic by construction.
 
-    Tables nothing references hold events and get a time column; referenced tables are static,
-    so no key ever points into the future and cutting a database at any time leaves every key
-    valid. Self-referential tree keys go only on static tables, and aggregates summarize only
-    static children into their static parents: a parent row summarizing later events would
-    leak the future.
+    Tables nothing references hold events and get a time column, and so does a drawn share of the
+    referenced tables, with every table below them; the other referenced tables are static. Keys
+    into timed tables are never null, and a row with any takes the latest time of those parents
+    plus a non-negative lag, so it points only at rows from no later than itself, and cutting a
+    database at any time drops later parents with their children. Such a table's time follows
+    its parents rather than its rows, so it has no drift or time series along its rows.
+    Self-referential tree keys go only on static tables, and aggregates summarize only static
+    children into their static parents: a parent row summarizing later rows would leak the
+    future.
 
     Event tables follow each entity: keys may time their rows per parent with a `BurstLink`, and
     each key to a parent gives the rows an effect per parent and makes some of their roots AR(1)
@@ -1181,6 +1191,12 @@ class SchemaPrior:
             the rows per parent with a burst link, before affinity is drawn: a node reading that
             root sets each parent's rate, and its rows come in bursts, 0 to 0.9 offspring per row
             over 1 to 1,000 rows, and on and off spans, on a third to all of the time.
+        timed_share: Share of the referenced tables that record their creation times, along with
+            the tables below them. Half the tables with timed parents create a row at its latest
+            timed parent's time, the others after a beta-distributed lag of up to a thousandth to
+            all of the database's time span, with no lag on 5% to 60% of the rows. Keys into timed tables take no burst links.
+        bridge_share: Share of the event tables with two or more keys that hold their keys and
+            time only.
         fk_nullable_share: Share of the foreign keys that have null values.
         fk_nullable_rate: Null rate of a nullable foreign key.
         fk_duplicate_share: Share of the references that carry a second foreign key as well.
@@ -1225,6 +1241,8 @@ class SchemaPrior:
     link_affinity_share: Range = Range(0.3, 1.0)
     link_affinity_strength: Range = LogRange(1.0, 4.0)
     link_burst_share: Range = Range(0.5, 1.0)
+    timed_share: Range = Range(0.0, 0.5)
+    bridge_share: Range = Range(0.0, 1.0)
     fk_nullable_share: Range = Range(0.0, 0.6)
     fk_nullable_rate: Range = Range(0.01, 0.3)
     fk_duplicate_share: Range = Range(0.0, 0.3)
@@ -1257,25 +1275,52 @@ class SchemaPrior:
         layout = self.table_layouts.draw(rng).sample(self.table_count.draw(rng), rng)
         names = [f"t{i}" for i in range(len(layout))]
         references = {names[i]: [names[p] for p in parents] for i, parents in enumerate(layout)}
-        static = {parent for parents in references.values() for parent in parents}
         span = self.table_prior.time_span.draw(rng)
         priors = {
             name: replace(self.table_prior.warp(rng), time_span=Range(span, span)) for name in names
         }
-        tables = {name: priors[name].build(rng, time=name not in static) for name in names}
         keys: dict[str, dict[str, ForeignKey]] = {name: {} for name in names}
         for name in names:
             for parent in references[name]:
                 keys[name][f"{parent}_id"] = self.fkey(parent, rng)
                 if rng.random() < self.fk_duplicate_share.draw(rng):
                     keys[name][f"{parent}_id2"] = self.fkey(parent, rng)
+        timed = self.timed(references, rng)
+        static = set(names) - timed
+        follows = {
+            name: tuple(c for c, fk in keys[name].items() if fk.parent in timed) for name in names
+        }
+        follows = {name: columns for name, columns in follows.items() if columns}
+        for name, columns in follows.items():
+            keys[name] |= {c: replace(keys[name][c], nullable=0.0) for c in columns}
+        lags = {name: self.lag(span * 86_400.0, rng) for name in follows}
+        share = self.bridge_share.draw(rng)
+        bridges = {
+            name
+            for name in names
+            if name in timed
+            and len(keys[name]) > 1
+            and not any(name in parents for parents in references.values())
+            and rng.random() < share
+        }
+        tables = {
+            name: Table({})
+            if name in bridges
+            else priors[name].build(rng, time=name in timed and name not in follows)
+            for name in names
+        }
+        times = {
+            name: self.time(priors[name], follows.get(name, ()), lags.get(name), rng)
+            for name in names
+            if name in bridges or name in follows
+        }
         anchors = {name: _anchor(tables[name], rng) for name in names}
         guarded: dict[str, set[str]] = {name: set() for name in names}
         for name in names:
             for column, fk in keys[name].items():
                 pair = anchors[name], anchors[fk.parent]
-                timed = name not in static and pair[1] is not None
-                if timed and rng.random() < self.link_burst_share.draw(rng):
+                burst = name in timed and fk.parent not in timed and pair[1] is not None
+                if burst and rng.random() < self.link_burst_share.draw(rng):
                     rate = f"r_{name}_{column}"
                     tables[fk.parent] = self.rate(
                         tables[fk.parent], priors[fk.parent], rate, pair[1], rng
@@ -1287,9 +1332,10 @@ class SchemaPrior:
                 width = priors[name].node_width.draw(rng)
                 ends = (name, f"a_{column}"), (fk.parent, f"a_{name}_{column}")
                 for (table, node), anchor in zip(ends, pair):
-                    entries = {"clock": Node(dim=1, noise=CLOCK)} if table not in static else {}
+                    calendar = tables[table].time_column is not None
+                    entries = {"clock": Node(dim=1, noise=CLOCK)} if calendar else {}
                     entries = {**entries, **tables[table].table}
-                    sources = (anchor, *(["clock"] if table not in static else []))
+                    sources = (anchor, *(["clock"] if calendar else []))
                     edges = tuple(
                         priors[table].edge(s, entries[s].dim, width, False, rng) for s in sources
                     )
@@ -1332,9 +1378,10 @@ class SchemaPrior:
         for name, column, fk in joined:
             if name not in static and self.gather_count.high > 0:
                 tables[fk.parent] = self.entity(tables, name, column, fk, crossings, guarded, rng)
-                tables[name] = self.autoregress(
-                    tables[name], column, crossings[name], guarded[name], rng
-                )
+                if not (name in follows and lags[name] is None):
+                    tables[name] = self.autoregress(
+                        tables[name], column, crossings[name], guarded[name], rng
+                    )
         for name in names:
             if name in static and rng.random() < self.self_reference_share.draw(rng):
                 link = TreeLink(self.self_reference_root_share.draw(rng))
@@ -1360,13 +1407,51 @@ class SchemaPrior:
                             node: replace(scm.nodes[node], edges=scm.nodes[node].edges + edges)
                             for node, edges in crossings[name].items()
                         },
+                        **times.get(name, {}),
                         **keys[name],
                     },
-                    time_column=scm.time_column,
+                    time_column=None if name in static else TIME,
                 )
                 for name, scm in tables.items()
             }
         )
+
+    def timed(self, references: Mapping[str, list[str]], rng: np.random.Generator) -> set[str]:
+        """The tables nothing references, and a `timed_share` of the others with all below them."""
+        children = {name: [c for c, ps in references.items() if name in ps] for name in references}
+        timed = {name for name in references if not children[name]}
+        share = self.timed_share.draw(rng)
+        for name in sorted(set(references) - timed):
+            if rng.random() < share:
+                stack = [name]
+                while stack:
+                    timed.add(table := stack.pop())
+                    stack += [c for c in children[table] if c not in timed]
+        return timed
+
+    def time(
+        self,
+        prior: TablePrior,
+        keys: tuple[str, ...],
+        lag: Distribution | None,
+        rng: np.random.Generator,
+    ) -> dict[str, Node | Column]:
+        """The time column: a calendar draw, or the latest time `keys` point at plus `lag`."""
+        if not keys:
+            return {TIME: Column(Node(noise=prior.calendar(None, rng)), "timestamp")}
+        parents = {f"{TIME}_{k}": Node(ReadEdge(Foreign(k, TIME)), noise=None) for k in keys}
+        latest = Node(tuple(ReadEdge(p) for p in parents), op="max", noise=lag)
+        return {**parents, TIME: Column(latest, "timestamp")}
+
+    def lag(self, span: float, rng: np.random.Generator) -> Distribution | None:
+        """The lag of a table's rows after their latest parent, up to a share of the `span` in
+        seconds, None for none."""
+        if rng.random() < LAG_SAME_SHARE:
+            return None
+        longest = span * LAG_LONGEST.draw(rng)
+        spread = Beta(LAG_ALPHA.draw(rng), LAG_BETA.draw(rng), 0.0, longest)
+        zero = LAG_ZERO_SHARE.draw(rng)
+        return Mixture((Normal(0.0, 0.0), spread), (zero, 1.0 - zero))
 
     def summary(
         self, table: str, column: str, source: str, dim: int, rng: np.random.Generator
@@ -1503,7 +1588,7 @@ class SchemaPrior:
     def burst(self, rate: str, rng: np.random.Generator) -> BurstLink:
         """A burst link timing an event table's rows per parent by the parent's node `rate`."""
         return BurstLink(
-            "time",
+            TIME,
             rate,
             BURST_STRENGTH.draw(rng),
             BURST_EXCITATION.draw(rng),

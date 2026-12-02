@@ -9,6 +9,19 @@ here.
 
 PluRel v2 is under active development toward a v2-alpha release.
 
+- **Breaking**: `ForeignKey(created=...)` names a node of the parent holding each row's creation
+  time; every drawn link, random, HSBM, affinity or burst, then points each row only at parents
+  created at or before its time, through one shared `Gate`, and a row before every parent raises. It
+  replaces `BurstLink(created=...)`: move the argument to the key. Links take an optional `gate`.
+- **Moves draws** of `SchemaPrior`: referenced tables may carry time. A drawn share of the
+  referenced tables (`timed_share`, 0 to 0.5) gets a time column, with every table below them. Keys
+  into timed tables are never null, and a row with any takes the latest time of those parents, in
+  half the tables, or that time plus a beta-distributed lag of up to a thousandth to all of the
+  database's time span, so it points only at rows from no later than itself and a time cut drops
+  later parents with their children. Such tables have no drift or time series along their rows, keys
+  into timed tables take no burst links, and a table whose rows share their parent's time reads no
+  history. Summaries still read static tables only. A `bridge_share` (0 to 1) of the event tables
+  with two or more keys hold their keys and time only.
 - **Moves draws** of `TablePrior` and `SchemaPrior`: irrelevant columns. A new knob,
   `column_irrelevant_share` (default `Range(-1.5, 0.5)`, so most tables have none), makes
   a share of the `column_count` columns read a fresh root of a drawn `root_noise` that no node,
@@ -68,12 +81,11 @@ PluRel v2 is under active development toward a v2-alpha release.
   rows, of amplitude 0.2 to 1.0, through a product node `w<node>_<edge>`. The regime and trend
   offsets on the clock are removed. A `TablePrior` table without a time column draws as before.
 - **Moves draws** of `SchemaPrior`: event tables follow each entity's own past.
-  - New link `BurstLink(child, parent, strength, excitation, memory, on_share, switching,
-    periods, popularity, inactive, created)`: the rows, in the order of their times, are the
-    events of one self-exciting (Hawkes) process per parent. A row repeats the parent of a recent
-    row, `excitation` offspring per row decaying over `memory` rows, or else picks a parent that
-    is on, by its rate node and popularity; each parent switches on and off over spans of rows,
-    and with `created` no row picks a parent created after it.
+  - New link `BurstLink(child, parent, strength, excitation, memory, on_share, switching, periods,
+    popularity, inactive)`: the rows, in the order of their times, are the events of one self-
+    exciting (Hawkes) process per parent. A row repeats the parent of a recent row, `excitation`
+    offspring per row decaying over `memory` rows, or else picks a parent that is on, by its rate
+    node and popularity; each parent switches on and off over spans of rows.
   - New tail `History(key, node, decay)`: a node reads `node` at the rows before it in time that
     point at the same parent, the latest plus `decay` times the one before and so on, zero for a
     parent's first row. It is a cause in declared tables too.

@@ -311,15 +311,14 @@ consistency = pd.DataFrame(
 print(consistency.round(3).astype(object).where(consistency.notna(), "–").to_string(), "\n")
 for rule in ("unique primary keys", "foreign keys that resolve"):
     assert (drawn_rules[rule].dropna() == 1).all(), f"a draw broke {rule}"
-assert (drawn_rules["referenced tables that are static"].dropna() == 1).all()
-assert drawn_rules["children no earlier than parents"].isna().all(), "a timed table is referenced"
+assert (drawn_rules["children no earlier than parents"].dropna() == 1).all(), "a child came first"
 timed_parents = sorted(
     name for name in referenced(real_described) if real_described["tables"][name]["time_column"]
 )
 if timed_parents:
     early = {key: share for key, share in ordered(real_frames, real_described).items() if share < 1}
-    print(f"   {NAME} references tables that hold events, {timed_parents}, which the prior never")
-    print("   draws. Keys whose child rows can be earlier than their parent (share no earlier):")
+    print(f"   {NAME} references tables that hold events, {timed_parents}. Keys whose child rows")
+    print("   can be earlier than their parent, which the prior never draws (share no earlier):")
     print("".join(f"   {key}: {share:.3f}\n" for key, share in early.items()))
 
 # 2. empirical similarity

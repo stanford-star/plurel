@@ -203,6 +203,7 @@ By default, each row picks its parent at random. A key's options change that:
 | `unique=True` or `unique="student_id"` | No parent repeated, across the table or per group |
 | `unmatched="null"` | A row with no parent left gets an empty key, instead of an error |
 | `nullable=0.02, fill=0.0` | 2% of rows get an empty key at random. Columns reading through an empty key see `fill` |
+| `created="joined"` | Each row of a table with a time column picks only parents whose `joined` time is no later than its own, with any link but a tree; a row older than every parent raises |
 
 `Summary("staff", "team_id")` reads the rows that point back at a row. It gives their count, or,
 with a column, their `sum`, `mean`, `max` or `min`. Every summary except a count or a sum needs a
@@ -320,15 +321,16 @@ comes from [`decision_boundaries.py`](examples/figures/decision_boundaries.py):
 
 <img src="docs/static/images/decision_boundaries.png" alt="Decision boundaries of eight tables drawn by TablePrior"/>
 
-Every generated database keeps its keys valid when cut at any point in time.
+Every generated database keeps its keys valid when cut at any point in time: a row is created no
+earlier than the rows it points at, and a cut drops later parents with their children.
 [`examples/analysis/`](examples/analysis/) and [`examples/reference/`](examples/reference/) measure
 how diverse the prior's databases are, how hard their columns are to predict, and how one compares
 with a real database.
 
 ## Save and inspect
 
-- `create_database` puts the frames in relbench form. It sorts event tables by time and turns keys
-  into row positions.
+- `create_database` puts the frames in relbench form. It sorts the tables with a time column by time
+  and turns keys into row positions.
 - `write_database` saves the database, and `read_database` loads it back. A database with events
   needs split timestamps, which `split_timestamps(db)` gives. A database without events needs
   none.

@@ -11,7 +11,9 @@ AFFINITY_CELLS = 2**22
 
 @runtime_checkable
 class Link(Protocol):
-    def sample(self, n_child: int, n_parent: int, rng: np.random.Generator) -> np.ndarray: ...
+    def sample(
+        self, n_child: int, n_parent: int, rng: np.random.Generator, gate: "Gate | None" = None
+    ) -> np.ndarray: ...
 
 
 @runtime_checkable
@@ -26,7 +28,11 @@ class NodeLink(Protocol):
     def parent(self) -> str: ...
 
     def between(
-        self, child: np.ndarray, parent: np.ndarray, rng: np.random.Generator
+        self,
+        child: np.ndarray,
+        parent: np.ndarray,
+        rng: np.random.Generator,
+        gate: "Gate | None" = None,
     ) -> np.ndarray: ...
 
 
@@ -40,6 +46,45 @@ def _check_sizes(n_child: int, n_parent: int) -> None:
 def _check_counts(counts: tuple[int, ...]) -> None:
     if not counts or min(counts) < 1:
         raise ValueError("at least one cluster per level")
+
+
+@dataclass(frozen=True)
+class Gate:
+    """Per child row, how many parents of the creation order `born` are open to it."""
+
+    born: np.ndarray
+    open: np.ndarray
+
+    @classmethod
+    def every(cls, n_child: int, n_parent: int) -> "Gate":
+        """Every parent open to every row."""
+        return cls(np.arange(n_parent), np.full(n_child, n_parent))
+
+    @classmethod
+    def created(cls, times: np.ndarray, created: np.ndarray) -> "Gate":
+        """Each row open to the parents created at or before its time."""
+        if np.isnan(times).any() or np.isnan(created).any():
+            raise ValueError("a creation gate needs every row's time and every parent's creation")
+        born = np.argsort(created, kind="stable")
+        gate = cls(born, np.searchsorted(created[born], times, side="right"))
+        if len(times) and gate.open.min() == 0:
+            raise ValueError("a row comes before any parent it may point at is created")
+        return gate
+
+    def pick(self, weights: np.ndarray, draws: np.ndarray, rows: slice | np.ndarray) -> np.ndarray:
+        """The parents of `rows`, drawn by `weights`, one vector or one per row, among the open."""
+        cdf = np.cumsum(weights[..., self.born], axis=-1)
+        last = self.open[rows] - 1
+        if cdf.ndim == 1:
+            total = cdf[last]
+        else:
+            total = np.take_along_axis(cdf, last[:, None], 1)[:, 0]
+        if not (total > 0).all():
+            raise ValueError("a row has no parent with weight created by its time")
+        target = draws * total
+        if cdf.ndim == 1:
+            return self.born[np.searchsorted(cdf, target, side="right")]
+        return self.born[(cdf <= target[:, None]).sum(1)]
 
 
 def log_popularity(
@@ -79,10 +124,14 @@ def clusters(n: int, counts: tuple[int, ...], shares: np.ndarray | None = None) 
 
 @dataclass(frozen=True)
 class RandomLink:
-    def sample(self, n_child: int, n_parent: int, rng: np.random.Generator) -> np.ndarray:
+    def sample(
+        self, n_child: int, n_parent: int, rng: np.random.Generator, gate: Gate | None = None
+    ) -> np.ndarray:
         _check_sizes(n_child, n_parent)
         if n_child == 0:
             return np.empty(0, dtype=np.int64)
+        if gate is not None:
+            return gate.pick(np.ones(n_parent), rng.random(n_child), slice(None))
         return rng.integers(0, n_parent, n_child)
 
 
@@ -128,10 +177,13 @@ class HSBMLink:
     def log_weights(self, n_parent: int, rng: np.random.Generator) -> np.ndarray:
         return log_popularity(self.popularity, self.inactive, n_parent, rng)
 
-    def sample(self, n_child: int, n_parent: int, rng: np.random.Generator) -> np.ndarray:
+    def sample(
+        self, n_child: int, n_parent: int, rng: np.random.Generator, gate: Gate | None = None
+    ) -> np.ndarray:
         _check_sizes(n_child, n_parent)
         if n_child == 0:
             return np.empty(0, dtype=np.int64)
+        gate = Gate.every(n_child, n_parent) if gate is None else gate
         parent_labels = self.labels(n_parent, self.parent_clusters, rng)
         child_labels = self.labels(n_child, self.child_clusters, rng)
         levels = [
@@ -151,9 +203,8 @@ class HSBMLink:
             log_p = log_weight + sum(
                 level[parent_labels[:, index], label[index]] for index, level in enumerate(levels)
             )
-            cdf = np.cumsum(np.exp(log_p - log_p.max()))
             members = order[bounds[group] : bounds[group + 1]]
-            parents[members] = np.searchsorted(cdf[:-1], draws[members] * cdf[-1], side="right")
+            parents[members] = gate.pick(np.exp(log_p - log_p.max()), draws[members], members)
         return parents
 
 
@@ -176,7 +227,11 @@ class AffinityLink:
             raise ValueError("inactive must be in [0, 1)")
 
     def between(
-        self, child: np.ndarray, parent: np.ndarray, rng: np.random.Generator
+        self,
+        child: np.ndarray,
+        parent: np.ndarray,
+        rng: np.random.Generator,
+        gate: Gate | None = None,
     ) -> np.ndarray:
         """The parent row of each child row, from the child's and the parents' node values."""
         _check_sizes(len(child), len(parent))
@@ -184,6 +239,7 @@ class AffinityLink:
             raise ValueError("affinity nodes of child and parent must be equally wide")
         if not len(child):
             return np.empty(0, dtype=np.int64)
+        gate = Gate.every(len(child), len(parent)) if gate is None else gate
         log_weight = log_popularity(self.popularity, self.inactive, len(parent), rng)
         draws = rng.uniform(0.0, 1.0, len(child))
         scaled = parent.T * (self.strength / np.sqrt(parent.shape[1]))
@@ -192,8 +248,7 @@ class AffinityLink:
         for start in range(0, len(child), chunk):
             rows = slice(start, start + chunk)
             logits = child[rows] @ scaled + log_weight
-            cdf = np.cumsum(np.exp(logits - logits.max(1, keepdims=True)), axis=1)
-            out[rows] = (cdf[:, :-1] <= (draws[rows] * cdf[:, -1])[:, None]).sum(1)
+            out[rows] = gate.pick(np.exp(logits - logits.max(1, keepdims=True)), draws[rows], rows)
         return out
 
 
@@ -206,8 +261,7 @@ class BurstLink:
     log-odds `strength` times node `parent` plus the parent's log popularity. Each parent is on or
     off over `periods` equal spans of rows, a Markov chain on an `on_share` of them that switches
     at `switching` speed, 1 for fresh draws each span; an `inactive` share of the parents gets no
-    rows. With `created`, a node of the parent table holding each parent's creation time in the
-    units of `child`, no row picks a parent created after it."""
+    rows."""
 
     child: str
     parent: str
@@ -219,7 +273,6 @@ class BurstLink:
     periods: int = 32
     popularity: Distribution | None = None
     inactive: float = 0.0
-    created: str | None = None
 
     def __post_init__(self) -> None:
         if not 0.0 <= self.strength < np.inf:
@@ -240,34 +293,25 @@ class BurstLink:
         child: np.ndarray,
         parent: np.ndarray,
         rng: np.random.Generator,
-        created: np.ndarray | None = None,
+        gate: Gate | None = None,
     ) -> np.ndarray:
-        """The parent row of each child row, from the child rows' times, the parents' rates and,
-        if given, the parents' creation times."""
+        """The parent row of each child row, from the child rows' times and the parents' rates."""
         _check_sizes(len(child), len(parent))
         if child.shape[1] != 1 or parent.shape[1] != 1:
             raise ValueError("a burst link reads one time per child row and one rate per parent")
-        if created is not None and created.shape != (len(parent),):
-            raise ValueError("one creation time per parent")
         n = len(child)
+        gate = Gate.every(n, len(parent)) if gate is None else gate
         order = np.argsort(child[:, 0], kind="stable")
-        times = child[order, 0]
         log_rate = log_popularity(self.popularity, self.inactive, len(parent), rng)
         log_rate = log_rate + self.strength * parent[:, 0]
         rate = np.exp(log_rate - log_rate.max())
         on = self.activity(len(parent), rng)
-        born = np.argsort(created, kind="stable") if created is not None else np.arange(len(parent))
-        since = np.full(len(parent), -np.inf) if created is None else created[born]
         bounds = np.searchsorted(np.arange(n) * self.periods // max(n, 1), range(self.periods + 1))
         draws = rng.random(n)
         picks = np.empty(n, dtype=np.int64)
         for k in np.flatnonzero(np.diff(bounds)):
             rows = slice(bounds[k], bounds[k + 1])
-            cdf = np.r_[0.0, np.cumsum((rate * on[:, k])[born])]
-            total = cdf[np.searchsorted(since, times[rows], side="right")]
-            if (total <= 0).any():
-                raise ValueError("a row comes when no parent with weight is created and on")
-            picks[rows] = born[np.searchsorted(cdf[1:], draws[rows] * total, side="right")]
+            picks[rows] = gate.pick(rate * on[:, k], draws[rows], order[rows])
         root = self.sources(n, rng)
         while not np.array_equal(deeper := root[root], root):
             root = deeper
@@ -306,10 +350,14 @@ class TreeLink:
         if not 0.0 < self.roots <= 1.0:
             raise ValueError("roots must be in (0, 1]")
 
-    def sample(self, n_child: int, n_parent: int, rng: np.random.Generator) -> np.ndarray:
+    def sample(
+        self, n_child: int, n_parent: int, rng: np.random.Generator, gate: Gate | None = None
+    ) -> np.ndarray:
         _check_sizes(n_child, n_parent)
         if n_child != n_parent:
             raise ValueError("a tree links a table to itself")
+        if gate is not None:
+            raise ValueError("a tree links each row to an earlier row: no creation gate")
         parents = np.floor(rng.uniform(0.0, 1.0, n_child) * np.arange(n_child)).astype(np.int64)
         roots = rng.random(n_child) < self.roots
         roots[:1] = True
