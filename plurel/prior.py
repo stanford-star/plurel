@@ -29,7 +29,9 @@ from plurel.distributions import (
     Normal,
     Pareto,
     Poisson,
+    Regimes,
     Seasonal,
+    Shocks,
     StudentT,
     TimeSeries,
     Trend,
@@ -111,6 +113,20 @@ GROUP_EFFECT = LogRange(0.3, 2.0)
 DRIFT_GAIN = LogRange(0.2, 1.0)
 DRIFT_CYCLES = LogRange(0.25, 2.0)
 DRIFT_TERMS = 3
+REGIME_SHARE = 0.8
+REGIME_COUNT = IntegersRange(2, 4)
+REGIME_SWITCHES = LogRange(1.0, 10.0)
+REGIME_LEVEL = LogRange(1.0, 10.0)
+REGIME_VOLATILITY = LogRange(1.0, 10.0)
+VOLATILITY_FALLING_SHARE = 0.25
+CLUSTERED_SHARE = 0.5
+CLUSTER_RHO = Range(0.8, 0.99)
+CLUSTER_SPREAD = LogRange(0.2, 0.8)
+SHOCK_SHARE = 0.7
+SPIKE_COUNT = LogRange(1.0, 30.0)
+SPIKE_SCALE = LogRange(2.0, 8.0)
+STEP_COUNT = LogRange(1.0, 5.0)
+STEP_SCALE = LogRange(0.5, 3.0)
 CLOCK = TimeSeries(Trend(1.0, 1.0), Cycle(1.0, 0.0), AutoRegressive(0.0, 0.0))
 SEASON_PERIODS = (DAY, WEEK, YEAR / 12.0, YEAR)
 SEASON_SCALE = LogRange(0.2, 2.0)
@@ -759,8 +775,10 @@ class TablePrior:
 
     def seasons(self, nodes: dict[str, Node], rng: np.random.Generator) -> Seasonal:
         """Make an event table seasonal: its time series and a share of its summing nodes, at least
-        one, read one season of each row's time, each along its own direction; a node that read
-        nothing keeps the season unstandardized. Returns the season."""
+        one, read one season of each row's time, each along its own direction. A time series
+        moves to a raw root `r…` that its node reads, with the season, standardized, so children
+        read it at unit scale; another node that read nothing keeps the season unstandardized.
+        Returns the season."""
         season = self.season(rng)
         series = [
             n for n, node in nodes.items() if n[0] == "n" and isinstance(node.noise, TimeSeries)
@@ -768,12 +786,21 @@ class TablePrior:
         reach, summing = GROUP_REACH.draw(rng), _summing(nodes)
         drawn = [n for n in summing if n not in series and rng.random() < reach]
         for name in series + drawn or [str(rng.choice(summing))]:
-            direction = rng.normal(0.0, SEASON_EFFECT.draw(rng), nodes[name].dim)
-            edge = SeasonEdge("time", season, tuple(float(d) for d in direction))
             node = nodes[name]
-            nodes[name] = replace(
-                node, edges=node.edges + (edge,), standardize=bool(node.edges) and node.standardize
-            )
+            direction = rng.normal(0.0, SEASON_EFFECT.draw(rng), node.dim)
+            edge = SeasonEdge("time", season, tuple(float(d) for d in direction))
+            if name in series:
+                nodes[f"r{name[1:]}"] = Node(dim=node.dim, noise=node.noise)
+                raw = ReadEdge(f"r{name[1:]}", dim=node.dim)
+                nodes[name] = replace(
+                    node, edges=(raw, *node.edges, edge), noise=None, standardize=True
+                )
+            else:
+                nodes[name] = replace(
+                    node,
+                    edges=node.edges + (edge,),
+                    standardize=bool(node.edges) and node.standardize,
+                )
         return season
 
     def season(self, rng: np.random.Generator) -> Seasonal:
@@ -890,8 +917,40 @@ class TablePrior:
             self.series_cycle_scale.draw(rng),
             float(rng.uniform(0.0, 2.0 * np.pi)),
         )
-        noise = AutoRegressive(self.series_rho.draw(rng), self.series_noise_std.draw(rng))
-        return TimeSeries(trend, cycle, noise)
+        rho, std = self.series_rho.draw(rng), self.series_noise_std.draw(rng)
+        switching = rng.random() < REGIME_SHARE
+        noise = self.regimes(rho, std, rng) if switching else AutoRegressive(rho, std)
+        shocks = tuple(
+            Shocks(count.draw(rng), std * scale.draw(rng), persistent)
+            for count, scale, persistent in (
+                (SPIKE_COUNT, SPIKE_SCALE, False),
+                (STEP_COUNT, STEP_SCALE, True),
+            )
+            if rng.random() < SHOCK_SHARE
+        )
+        return TimeSeries(trend, cycle, noise, shocks)
+
+    def regimes(self, rho: float, std: float, rng: np.random.Generator) -> Regimes:
+        """A regime-switching series noise: levels a drawn multiple of `std` apart, volatilities up
+        to a drawn ratio apart and rising with the level, falling one time in four, and half the
+        time a clustered log volatility."""
+        k = REGIME_COUNT.draw(rng)
+        levels = std * rng.normal(0.0, REGIME_LEVEL.draw(rng), k)
+        rising = np.sort(rng.random(k))[np.argsort(np.argsort(levels))]
+        if rng.random() < VOLATILITY_FALLING_SHARE:
+            rising = 1.0 - rising
+        scales = std * REGIME_VOLATILITY.draw(rng) ** rising
+        vol_rho, spread = CLUSTER_RHO.draw(rng), CLUSTER_SPREAD.draw(rng)
+        if rng.random() >= CLUSTERED_SHARE:
+            vol_rho, spread = 0.0, 0.0
+        return Regimes(
+            tuple(float(v) for v in levels),
+            tuple(float(v) for v in scales),
+            rho,
+            REGIME_SWITCHES.draw(rng),
+            vol_rho,
+            float(spread * np.sqrt(1.0 - vol_rho**2)),
+        )
 
     def slots(
         self,
@@ -1179,7 +1238,11 @@ class SchemaPrior:
                 tainted[fk.parent] |= _downstream(parent, readers)
         for name, column, fk in joined:
             child, parent = tables[name], tables[fk.parent]
-            plain = [n for n in parent.hidden if n not in tainted[fk.parent]]
+            plain = [
+                n
+                for n in parent.hidden
+                if n not in tainted[fk.parent] and not (n[0] == "r" and n[1:].isdigit())
+            ]
             tails = {n: (Foreign(column, n), parent.nodes[n].dim) for n in plain}
             count = self.gather_count.draw(rng)
             free = [n for n in _readers(child) if n not in guarded[name]]

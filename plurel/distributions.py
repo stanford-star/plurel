@@ -7,6 +7,7 @@ import pandas as pd
 BUSINESS_HOURS = (0.05,) * 7 + (0.5, 0.5) + (1.0,) * 9 + (0.5,) * 4 + (0.1,) * 2
 CALENDAR_BATCH = 1_000_000
 DAY, WEEK, YEAR = 86400.0, 7 * 86400.0, 365.2425 * 86400.0
+LOG_VOLATILITY_SPREAD = 10.0
 
 
 @runtime_checkable
@@ -301,6 +302,24 @@ class Cycle:
         return self.scale * np.sin(2.0 * np.pi * self.periods * t + self.phase)
 
 
+def recur(rho: float, inputs: np.ndarray) -> np.ndarray:
+    """``x[t] = rho * x[t - 1] + inputs[t]`` from zero, as a scan over blocks short enough for the
+    powers of `rho` to stay finite."""
+    n = len(inputs)
+    block = min(n, int(250.0 / -np.log10(rho))) if rho else 0
+    if not block:
+        return inputs
+    powers = rho ** np.arange(1, block + 1)
+    out, carry = np.empty(n), 0.0
+    for start in range(0, n, block):
+        steps = powers[: min(block, n - start)]
+        out[start : start + block] = steps * (
+            np.cumsum(inputs[start : start + block] / steps) + carry
+        )
+        carry = out[start + len(steps) - 1]
+    return out
+
+
 @dataclass(frozen=True)
 class Seasonal:
     """Cycles over calendar time, a sine per period in seconds, plus a step on days of the year."""
@@ -355,32 +374,88 @@ class AutoRegressive:
             raise ValueError("scale must be non-negative")
 
     def sample(self, n: int, rng: np.random.Generator) -> np.ndarray:
-        """The AR(1) recursion as a scan over blocks short enough for the powers of `rho` to
-        stay finite."""
-        noise = rng.normal(0.0, self.scale, n)
-        block = min(n, int(250.0 / -np.log10(self.rho))) if self.rho else 0
-        if not block:
-            return noise
-        powers = self.rho ** np.arange(1, block + 1)
-        out, carry = np.empty(n), 0.0
-        for start in range(0, n, block):
-            steps = powers[: min(block, n - start)]
-            out[start : start + block] = steps * (
-                np.cumsum(noise[start : start + block] / steps) + carry
+        return recur(self.rho, rng.normal(0.0, self.scale, n))
+
+
+@dataclass(frozen=True)
+class Regimes:
+    """An AR(1) that reverts at `rho` to the level of its regime, with that regime's volatility;
+    it moves to another regime, drawn uniformly, `switches` times over the series in expectation,
+    at most every step. Its log volatility also follows an AR(1) at `vol_rho` with innovations
+    of `vol_scale`, a long-run spread of at most `LOG_VOLATILITY_SPREAD` so values stay finite;
+    both start at their regime's or long-run spread."""
+
+    levels: tuple[float, ...] = (0.0, 1.0)
+    scales: tuple[float, ...] = (1.0, 1.0)
+    rho: float = 0.9
+    switches: float = 2.0
+    vol_rho: float = 0.0
+    vol_scale: float = 0.0
+
+    def __post_init__(self) -> None:
+        if len(self.levels) < 2 or len(self.scales) != len(self.levels):
+            raise ValueError("at least two regimes, one level and one scale each")
+        if not np.isfinite((*self.levels, *self.scales, self.switches, self.vol_scale)).all():
+            raise ValueError("levels, scales, switches and vol_scale must be finite")
+        if min(self.scales) < 0 or self.vol_scale < 0 or self.switches < 0:
+            raise ValueError("scales and switches must be non-negative")
+        if not (0.0 <= self.rho < 1.0 and 0.0 <= self.vol_rho < 1.0):
+            raise ValueError("rho and vol_rho must be in [0, 1)")
+        if self.vol_scale > LOG_VOLATILITY_SPREAD * np.sqrt(1.0 - self.vol_rho**2):
+            raise ValueError(
+                f"the log volatility's spread, vol_scale / sqrt(1 - vol_rho**2), is at most "
+                f"{LOG_VOLATILITY_SPREAD}"
             )
-            carry = out[start + len(steps) - 1]
-        return out
+
+    def states(self, n: int, rng: np.random.Generator) -> np.ndarray:
+        """The regime of each step, a Markov chain from a uniform start."""
+        k = len(self.levels)
+        moves = np.where(rng.random(n) * n < self.switches, rng.integers(1, k, n), 0)
+        moves[:1] = rng.integers(k)
+        return np.cumsum(moves) % k
+
+    def sample(self, n: int, rng: np.random.Generator) -> np.ndarray:
+        state, levels = self.states(n, rng), np.asarray(self.levels)
+        log_volatility = rng.normal(0.0, self.vol_scale, n)
+        log_volatility[:1] /= np.sqrt(1.0 - self.vol_rho**2)
+        volatility = np.exp(recur(self.vol_rho, log_volatility))
+        inputs = (1.0 - self.rho) * levels[state]
+        inputs += np.asarray(self.scales)[state] * volatility * rng.standard_normal(n)
+        inputs[:1] += self.rho * levels[state[:1]]
+        return recur(self.rho, inputs)
+
+
+@dataclass(frozen=True)
+class Shocks:
+    """Sparse shocks, `count` over the series in expectation and at most one per step: a Laplace
+    draw of `scale`, a spike added once, or kept in the level from then on if `persistent`."""
+
+    count: float = 1.0
+    scale: float = 1.0
+    persistent: bool = False
+
+    def __post_init__(self) -> None:
+        if not np.isfinite((self.count, self.scale)).all():
+            raise ValueError("count and scale must be finite")
+        if self.count < 0 or self.scale < 0:
+            raise ValueError("count and scale must be non-negative")
+
+    def sample(self, n: int, rng: np.random.Generator) -> np.ndarray:
+        shocks = np.where(rng.random(n) * n < self.count, rng.laplace(0.0, self.scale, n), 0.0)
+        return np.cumsum(shocks) if self.persistent else shocks
 
 
 @dataclass(frozen=True)
 class TimeSeries:
     trend: Trend = field(default_factory=Trend)
     cycle: Cycle = field(default_factory=Cycle)
-    noise: AutoRegressive = field(default_factory=AutoRegressive)
+    noise: AutoRegressive | Regimes = field(default_factory=AutoRegressive)
+    shocks: tuple[Shocks, ...] = ()
 
     def sample(self, n: int, rng: np.random.Generator) -> np.ndarray:
         t = np.linspace(0.0, 1.0, n)
-        return self.trend.values(t) + self.cycle.values(t) + self.noise.sample(n, rng)
+        values = self.trend.values(t) + self.cycle.values(t) + self.noise.sample(n, rng)
+        return values + sum((shock.sample(n, rng) for shock in self.shocks), np.zeros(n))
 
 
 @dataclass(frozen=True)
