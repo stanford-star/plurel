@@ -9,6 +9,12 @@ here.
 
 PluRel v2 is under active development toward a v2-alpha release.
 
+- **Moves draws** of `TablePrior` and `SchemaPrior`: missing rates reach mostly empty columns and
+  are set per column. `column_missing_rate` defaults to `LogRange(0.01, 0.95)`, up from
+  `LogRange(0.01, 0.5)`. Each column of a structured missingness block now cuts the block's shared
+  indicator at its own drawn rate, so the blank rows of a block's columns nest instead of
+  coinciding; the sparse table's block keeps one rate. `TablePrior.block` is split into
+  `indicator` and `cut`.
 - **Moves draws** of `TablePrior` and `SchemaPrior`: very heavy tails are an event of some tables.
   A new knob, `column_heavy_share` (default `Range(-1.0, 0.5)`), puts that share of the numeric
   columns on a very heavy-tailed marginal, Cauchy, a lognormal of sigma 2 or a Pareto of shape 2
