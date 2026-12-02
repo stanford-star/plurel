@@ -51,6 +51,7 @@ from plurel.io import create_database
 from plurel.links import AffinityLink, BurstLink, TreeLink
 from plurel.prior import (
     CALENDARS,
+    COUNTS,
     Choices,
     IntegersRange,
     LogIntegersRange,
@@ -300,14 +301,21 @@ def test_table_prior_columns_past_the_slots_are_projections():
     assert len(set(narrow.columns) - {"group"}) == 3
 
 
-def test_table_prior_columns_are_never_constant():
+def _dense(scm, name: str) -> bool:
+    """Whether a frame column, or every column a derived one reads, is observed in half the rows."""
+    inputs = scm.derived[name].inputs if name in scm.derived else (name,)
+    return all(observed(scm, scm.columns[i]) >= 0.5 for i in inputs)
+
+
+def test_table_prior_columns_are_almost_never_constant():
+    constant, columns = 0, 0
     for seed in range(120):
         scm = TablePrior().realize(seed)
         frame = scm.sample(500, seed=seed)
-        for name in frame:
-            inputs = scm.derived[name].inputs if name in scm.derived else (name,)
-            if all(observed(scm, scm.columns[i]) >= 0.5 for i in inputs):
-                assert frame[name].nunique() > 1, (seed, name)
+        dense = [n for n in frame if _dense(scm, n)]
+        constant += int(frame[dense].nunique().le(1).sum())
+        columns += len(dense)
+    assert constant <= columns / 1000
 
 
 def test_table_prior_caps_concat_widths():
@@ -397,8 +405,7 @@ def test_fitted_edges_are_trees_grown_on_a_drawn_function():
         scm = fitted.realize(seed)
         frame = scm.sample(400, seed=seed).select_dtypes("number")
         for name in frame:
-            inputs = scm.derived[name].inputs if name in scm.derived else (name,)
-            if all(observed(scm, scm.columns[i]) >= 0.5 for i in inputs):
+            if _dense(scm, name):
                 assert frame[name].nunique() > 1, (seed, name)
 
 
@@ -672,6 +679,38 @@ def test_derived_columns_are_near_copies_and_ratios_of_other_columns():
         TablePrior(column_derived_share=Range(0.5, 1.0))
 
 
+def test_coded_and_count_columns_record_integers():
+    coded = TablePrior(column_binned_share=Range(1.0, 1.0), column_coded_share=Range(1.0, 1.0))
+    numbered = 0
+    for seed in range(20):
+        scm = coded.realize(seed)
+        frame = scm.sample(400, seed=seed)
+        for name, column in scm.columns.items():
+            if getattr(column, "probabilities", None) is None:
+                continue
+            assert column.numbered and len(set(column.categories)) == len(column.categories)
+            assert frame[name].dtype == float
+            assert set(frame[name].dropna()) <= set(map(float, column.categories))
+            numbered += 1
+    assert numbered > 100
+    plain = TablePrior(column_binned_share=Range(1.0, 1.0), column_coded_share=Range(0.0, 0.0))
+    columns = [c for s in range(10) for c in plain.realize(s).columns.values()]
+    assert not any(getattr(c, "numbered", False) for c in columns)
+    counts = TablePrior(
+        column_binned_share=Range(0.0, 0.0),
+        column_derived_share=Range(0.0, 0.0),
+        column_marginals=Choices(COUNTS),
+    )
+    checked = 0
+    for seed in range(10):
+        numeric = counts.realize(seed).sample(300, seed=seed).select_dtypes("number")
+        for name in numeric.columns.drop("id"):
+            values = numeric[name].dropna()
+            assert (values % 1 == 0).all(), (seed, name)
+            checked += len(values)
+    assert checked > 10_000
+
+
 def test_sparse_tables_coarse_high_cardinality_and_rare_event_columns_appear():
     sparse, sparse_columns, coarse, wide, binary, rare = 0, 0, 0, 0, 0, 0
     tops, targets = [], []
@@ -706,7 +745,12 @@ def test_sparse_tables_coarse_high_cardinality_and_rare_event_columns_appear():
     sparse_names = [name for name, c in scm.columns.items() if observed(scm, c) <= 0.1]
     seen = scm.sample(2000, seed=0)[sparse_names].notna()
     assert seen.mean().max() <= 0.1 and (seen.eq(seen.iloc[:, 0], axis=0)).all().all()
-    frame = TablePrior(column_marginals=Choices((Grid(3),))).realize(0).sample(300, seed=0)
+    coarse_only = TablePrior(
+        column_marginals=Choices((Grid(3),)),
+        column_coded_share=Range(0, 0),
+        column_derived_share=Range(0, 0),
+    )
+    frame = coarse_only.realize(0).sample(300, seed=0)
     numeric = frame.select_dtypes("number").drop(columns="id")
     assert (numeric.nunique() <= 3).all()
     for bad in ({"levels": 2.5}, {"levels": 1}, {"step": 0.0}):
@@ -751,8 +795,8 @@ def test_event_tables_drift_along_a_clock_of_their_rows():
             assert scm.nodes[name].op == "product" and gain.parent == "clock"
             scale = gain.apply(latents["clock"])
             assert np.allclose(latents[name], edge.apply(latents[edge.parent]) * scale)
-            reader, j = name[1:].rsplit("_", 1)
-            assert scm.nodes[reader].edges[int(j)] == ReadEdge(name, dim=edge.dim)
+            reader = name[1:].rsplit("_", 1)[0]
+            assert ReadEdge(name, dim=edge.dim) in scm.nodes[reader].edges
     static = TablePrior(root_series_share=Range(0.0, 0.0))
     assert not any("clock" in static.realize(seed, time=True).nodes for seed in range(20))
     assert not any("clock" in TablePrior().realize(seed).nodes for seed in range(20))

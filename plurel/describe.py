@@ -140,7 +140,7 @@ def column(name: str, entry: object, helpers: Mapping[str, Node]) -> dict[str, o
             "levels": plain(entry.categories),
             "shares": plain(shares),
             "ordered": entry.ordered,
-        }
+        } | ({"numbered": True} if entry.numbered else {})
     else:
         out["marginal"] = plain(entry.marginal)
         options = {"clip": entry.clip, "round": entry.round, "zeros": entry.zeros}

@@ -103,6 +103,12 @@ HIGH_CARDINALITY_SHARE = 0.01
 BINARY_SHARE = 0.4
 RARE_SHARE = 0.03
 RARE_TOP = Range(0.95, 0.999)
+COUNTS = (
+    *(Poisson(mean) for mean in (1.0, 4.0, 15.0, 60.0)),
+    *(NegativeBinomial(r, p) for r, p in ((1.0, 0.3), (0.7, 0.05), (2.0, 0.02))),
+    *(Affine(Grid(k), (k - 1) / 2.0 + low) for k, low in ((5, 1), (10, 0), (60, 18))),
+)
+CODE_SPREAD = LogRange(1.0, 100.0)
 HIGH_CARDINALITY = LogIntegersRange(200, 2000)
 ZIPF_EXPONENT = Range(0.5, 1.5)
 SPARSE_TABLE_SHARE = 0.05
@@ -439,7 +445,8 @@ class TablePrior:
         column_marginals: Marginal a numeric column is rank-mapped onto; None keeps the latent,
             a mixture with a point mass gives a zero-inflated column, one with a wide component
             gives outliers, a `Grid` gives a coarse column of a few ordered levels, Cauchy and a wide
-            lognormal very heavy tails, and two separated modes or a U-shaped beta flat ones.
+            lognormal very heavy tails, two separated modes or a U-shaped beta flat ones, and
+            Poisson, negative binomial and uniform integer marginals counts.
         column_binned_share: Share of the numeric columns that are binned into categories instead;
             past 0 or 1 it puts mass on tables with no binned column or only binned ones. While
             positive, a quarter of the tables also get a `group` column, besides `column_count`.
@@ -451,6 +458,9 @@ class TablePrior:
             Three times in four, the first binned column of a node feeds its bin back: the node's
             children read each row's bin, as its index, a center along a drawn direction or a
             random function of that center, instead of the node.
+        column_coded_share: Share of the binned columns, the `group` column among them, recorded
+            as numbers: distinct integer codes in random order, up to a hundred times as spread as
+            the categories.
         column_missing_rate: Missing rate of a column, or of a block of columns, that has
             missingness.
         column_missing_share: Share of the columns that have missingness; past 0 it puts mass on
@@ -558,12 +568,15 @@ class TablePrior:
             *COARSE,
             *HEAVY,
             *FLAT,
+            *COUNTS,
         ),
         (3.0, 1.0, 1.0, 1.0, 1.0, 1.0, 0.7, 0.7, 0.7, 0.7, 0.7, 1.0, 1.0, 0.5, 0.4, 0.4, 0.4, 0.4)
-        + (0.7, 0.7, 0.7, 0.7),
+        + (0.7, 0.7, 0.7, 0.7)
+        + (0.8,) * len(COUNTS),
     )
     column_binned_share: Range = Range(-0.4, 1.1)
     column_bin_count: Range = LogIntegersRange(2, 50)
+    column_coded_share: Range = Range(0.0, 1.0)
     column_missing_rate: Range = LogRange(0.01, 0.5)
     column_missing_share: Range = Range(-5.0, 0.6)
     column_missing_structured_share: Range = Range(0.3, 1.0)
@@ -658,13 +671,13 @@ class TablePrior:
                 column = replace(column, node=Node(ReadEdge(f"s{c}"), noise=None))
                 nodes[f"f{c}"] = self.feedback(f"s{c}", column.probabilities, dims[i], mode, rng)
                 feedback[f"n{i}"] = f"f{c}"
-            columns[f"col{c}"] = column
+            columns[f"col{c}"] = self.coded(column, rng)
         for name, node in nodes.items():
             if name[0] in "nm" and any(edge.parent in feedback for edge in node.edges):
                 nodes[name] = replace(node, edges=tuple(_reparent(e, feedback) for e in node.edges))
         self.derive(columns, rng)
         if self.column_binned_share.high > 0 and rng.random() < GROUPED_SHARE:
-            columns["group"] = self.group(nodes, rng)
+            columns["group"] = self.coded(self.group(nodes, rng), rng)
         if time and self.root_series_share.high > 0:
             self.drift(nodes, rng)
         season = None
@@ -759,6 +772,14 @@ class TablePrior:
             categories=categories,
             probabilities=probabilities,
         )
+
+    def coded(self, column: Column, rng: np.random.Generator) -> Column:
+        """A binned column, at the coded share, recorded as distinct integer codes in random order."""
+        if column.probabilities is None or rng.random() >= self.column_coded_share.draw(rng):
+            return column
+        k = len(column.probabilities)
+        codes = rng.choice(round(k * CODE_SPREAD.draw(rng)), k, replace=False)
+        return replace(column, categories=tuple(int(c) for c in codes), numbered=True)
 
     def drift(self, nodes: dict[str, Node], rng: np.random.Generator) -> None:
         """Make an event table drift: a `clock` root that is each row's place in time, and a share

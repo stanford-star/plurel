@@ -617,6 +617,13 @@ class Schema:
                 raise ValueError(
                     f"{column!r} matches {mine!r} to {fk.parent}.{theirs}, which is no categorical"
                 )
+            elif parent.columns[theirs].numbered != getattr(
+                self.tables[table].columns.get(mine), "numbered", False
+            ):
+                raise ValueError(
+                    f"{column!r} matches {mine!r} to {fk.parent}.{theirs}, but only one of them"
+                    " records numbers"
+                )
 
     def bound(self, table: str, edge: Edge) -> Edge:
         """A crossing edge lined up with the column it reads; a record is a number to weigh."""

@@ -1,14 +1,16 @@
 """Decision boundaries of tables drawn by `TablePrior`, as in the README.
 
-For each table seed, takes the first categorical column with two numeric scalar causes upstream
-whose map has 2 to 6 classes, none above 80%, changes along both axes and little speckle. The two
-causes are held on a grid over their 2-98% quantiles and every other source node at its median, so
-the map is the mechanism's own boundary, not a fitted classifier; each cell shows the class drawn
-most often over several data seeds. A categorical source is held at its most common level instead
-of a median. Pairs are searched on a coarse grid and drawn on a fine one, and the six largest
-classes of each map get colours, the rest a neutral grey. Table seeds are scanned from 0 until
-enough maps are clear, so the figure follows the prior as it changes. Needs matplotlib; takes about
-a minute for the default eight maps, and PLUREL_QUICK=1 draws one table on the coarse grid."""
+For each table seed, takes the first of up to three categorical columns, coded ones included,
+whose recorded classes are 2 to 6 above 3% and none above 80%, with two numeric scalar causes
+upstream among its first four pairs whose map has 2 to 6 classes, none above 80%, changes along
+both axes and little speckle. The two causes are held on a grid over their 2-98% quantiles and
+every other source node at its median, so the map is the mechanism's own boundary, not a fitted
+classifier; each cell shows the class drawn most often over several data seeds. A categorical
+source is held at its most common level instead of a median. Pairs are searched on a coarse grid
+and drawn on a fine one, and the six largest classes of each map get colours, the rest a neutral
+grey. Table seeds are scanned from 0 until enough maps are clear, up to a fixed limit, so the
+figure follows the prior as it changes. Needs matplotlib; takes about a minute for the default
+eight maps, and PLUREL_QUICK=1 draws one table on a small grid."""
 
 import argparse
 import itertools
@@ -29,9 +31,10 @@ SURFACE = "#fcfcfb"
 SERIES = ["#2a78d6", "#eb6834", "#1baf7a", "#eda100", "#e87ba4", "#6250d6"]
 OTHER = "#c9c9c4"
 QUICK = os.environ.get("PLUREL_QUICK") == "1"
-SEARCH = (120, 15)
-DRAW = SEARCH if QUICK else (300, 25)
+SEARCH = (40, 5)
+DRAW = (60, 8) if QUICK else (300, 25)
 MAX_SEED = 500
+COLUMNS, PAIRS = 3, 4
 
 
 def majority(labels: np.ndarray, size: int) -> np.ndarray:
@@ -72,6 +75,11 @@ def classes(table, column, a, b, natural, sources, grid, draws) -> np.ndarray:
     return mode.reshape(grid, grid)
 
 
+def balanced(recorded: pd.Series) -> bool:
+    shares = recorded.value_counts(normalize=True)
+    return 2 <= (shares > 0.03).sum() <= 6 and shares.max() < 0.8
+
+
 def clear(labels: np.ndarray) -> bool:
     known = labels[labels >= 0]
     shares = np.bincount(known) / max(known.size, 1)
@@ -87,16 +95,19 @@ def clear(labels: np.ndarray) -> bool:
 
 def boundary(seed: int) -> np.ndarray | None:
     table = TablePrior().realize(seed)
-    natural = table.sample_with_latents(4000, seed=0)[1]
+    frame, natural = table.sample_with_latents(4000, seed=0)
     sources = [n for n, node in table.nodes.items() if not node.edges]
-    for column, entry in table.columns.items():
-        if getattr(entry, "kind", None) != "categorical":
-            continue
+    candidates = [
+        (column, entry)
+        for column, entry in table.columns.items()
+        if getattr(entry, "kind", None) == "categorical" and balanced(frame[column])
+    ]
+    for column, entry in candidates[:COLUMNS]:
         upstream = ancestors(table, entry.node.edges[0].parent)
         scalars = sorted(
             n for n in upstream if table.nodes[n].dim == 1 and not table.nodes[n].onehot
         )
-        for a, b in itertools.combinations(scalars, 2):
+        for a, b in itertools.islice(itertools.combinations(scalars, 2), PAIRS):
             if clear(classes(table, column, a, b, natural, sources, *SEARCH)):
                 return classes(table, column, a, b, natural, sources, *DRAW)
     return None
