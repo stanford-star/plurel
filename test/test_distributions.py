@@ -32,7 +32,6 @@ from plurel.distributions import (
     TimeSeries,
     Trend,
     Uniform,
-    recur,
 )
 from plurel.graph import Node, SeasonEdge
 
@@ -145,21 +144,30 @@ def _arch(x: np.ndarray) -> float:
     return float(np.corrcoef(x[:-1] ** 2, x[1:] ** 2)[0, 1])
 
 
-def test_a_series_spread_scales_its_innovations_by_its_level():
-    trend, cycle = Trend(1.0, 1.5), Cycle(2.0, 0.5)
-    t = np.linspace(0.0, 1.0, 400)
-    level = trend.values(t) + cycle.values(t)
-    for noise in (AutoRegressive(0.0, 1.0), AutoRegressive(0.6, 0.5)):
-        series = TimeSeries(trend, cycle, noise, spread=1.5)
-        innovations = np.random.default_rng(3).normal(0.0, noise.scale, 400)
-        z = (level - level.mean()) / level.std()
-        expected = level + recur(noise.rho, np.exp(np.clip(1.5 * z, -2.5, 2.5)) * innovations)
-        assert np.allclose(series.sample(400, np.random.default_rng(3)), expected)
-    flat = TimeSeries(Trend(1.0, 0.0), Cycle(1.0, 0.0), AutoRegressive(0.5, 1.0), spread=2.0)
-    assert np.allclose(
-        flat.sample(50, np.random.default_rng(1)),
-        AutoRegressive(0.5, 1.0).sample(50, np.random.default_rng(1)),
-    )
+def test_a_series_spread_warps_its_level_with_spikes_added_after():
+    trend, cycle, noise = Trend(1.0, 1.5), Cycle(2.0, 0.5), AutoRegressive(0.9, 0.5)
+    shocks = (Shocks(2.0, 1.0, persistent=True), Shocks(5.0, 3.0))
+    plain = TimeSeries(trend, cycle, noise, shocks[:1]).sample(400, np.random.default_rng(3))
+    rng = np.random.default_rng(3)
+    noise.sample(400, rng)
+    shocks[0].sample(400, rng)
+    spikes = shocks[1].sample(400, rng)
+    z = 1.5 * (plain - plain.mean()) / plain.std()
+    warped = plain.mean() + plain.std() * np.expm1(3.5 * np.tanh(z / 3.5)) / 1.5
+    series = TimeSeries(trend, cycle, noise, shocks, spread=1.5)
+    assert np.allclose(series.sample(400, np.random.default_rng(3)), warped + spikes)
+    rising = []
+    for seed in range(20):
+        for spread in (1.5, -1.5):
+            x = TimeSeries(noise=AutoRegressive(0.99, 1.0), spread=spread).sample(
+                2000, np.random.default_rng(seed)
+            )
+            blocks = x.reshape(40, 50)
+            rising.append(np.corrcoef(blocks.mean(1), blocks.std(1))[0, 1] * np.sign(spread))
+    assert np.median(rising) > 0.5
+    for n in (0, 1):
+        assert TimeSeries(spread=2.0).sample(n, np.random.default_rng(0)).shape == (n,)
+    assert np.isfinite(TimeSeries(spread=1e300).sample(100, np.random.default_rng(0))).all()
     with pytest.raises(ValueError, match="spread"):
         TimeSeries(spread=np.inf)
 

@@ -9,6 +9,12 @@ here.
 
 PluRel v2 is under active development toward a v2-alpha release.
 
+- **Moves draws** of `TablePrior` and `SchemaPrior` time series: a series spread is multiplicative.
+  `TimeSeries(spread=...)` now warps the whole series, trend, cycle, noise and persistent steps,
+  as ``expm1(spread * z) / spread`` of its standardized sum with the exponent softly capped at
+  ±3.5 (`SERIES_WARP_SPAN`), mapped back through the sum's center and scale, so the spread
+  follows every level move, regimes and drift included; spikes are added after the warp.
+  `AutoRegressive.sample` and `Regimes.sample` lose their `volatility` argument.
 - **Moves draws** in the last bits wherever a node standardizes its signal: `standardize` centers
   twice, so a signal far from zero against its spread comes out at zero mean instead of shifted by
   rounding; a shifted entity vitality had put every creation after the database's events. A key
