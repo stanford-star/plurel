@@ -9,6 +9,14 @@ here.
 
 PluRel v2 is under active development toward a v2-alpha release.
 
+- **Moves draws** of `TablePrior` and `SchemaPrior`: missingness comes in blocks. Structured
+  missing columns join one of one to three blocks per table, each a two-class node cutting an
+  indicator node at the block's rate, so a block's columns are blank on the same rows, as sparse
+  tables already were; indicators, the sparse one included, may read across keys.
+  `column_missing_share` ranges from -5 to 0.6, not 0 to 0.6, so about two tables in three have
+  no missing values; `column_missing_rate` from 0.01 to 0.5, log-uniform, not 0.01 to 0.1; and
+  `column_missing_structured_share` from 0.3 to 1, not 0 to 1. Prior tables no longer use
+  `missing_by`.
 - **Moves draws** of `SchemaPrior` and of `TablePrior` with `time=True`: root time series switch
   regimes. Four in five replace their AR(1) noise with `Regimes(levels, scales, rho, switches,
   vol_rho, vol_scale)`, an AR(1) that reverts to the level of its current regime with that

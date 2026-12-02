@@ -168,6 +168,8 @@ def tasks(name: str, frames: dict, described: dict, rng: np.random.Generator) ->
                 cutoff = frame[time].quantile(TRAIN)
                 train = (frame[time] <= cutoff).to_numpy()
                 assert frame[time][train].max() <= frame[time][~train].min()
+            if frame[target][labelled & train].nunique() < 2:
+                continue
             units = clusters(frame, time, keys, ~train)
             out.append(
                 {

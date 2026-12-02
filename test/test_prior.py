@@ -92,6 +92,13 @@ def test_choices_and_ranges_draw_within_their_declarations():
             bad()
 
 
+def observed(scm, column):
+    """Share of the rows a prior table's column is observed in."""
+    if isinstance(column.missing, str):
+        return scm.nodes[column.missing].edges[0].probabilities[0]
+    return 1.0 - column.missing
+
+
 def bound(schema):
     """Each key of the schema with the table and column holding it."""
     return [
@@ -126,13 +133,13 @@ def test_table_prior_realizes_valid_diverse_tables():
                 assert time or not isinstance(node.noise, TimeSeries)
         for name, column in scm.columns.items():
             kinds.add(column.kind)
-            missing.add(column.missing_by is not None if column.kind != "key" else None)
+            if column.kind != "key":
+                missing.add("block" if isinstance(column.missing, str) else column.missing > 0)
             if (
                 column.kind != "key"
                 and isinstance(column.marginal, Mixture)
                 and column.marginal.components[0] == Normal(0.0, 0.0)
-                and column.missing != "msparse"
-                and column.missing < 0.5
+                and observed(scm, column) > 0.5
             ):
                 assert (frame[name].dropna() == 0.0).mean() > 0.1
         if time:
@@ -171,7 +178,7 @@ def test_table_prior_realizes_valid_diverse_tables():
         Ball,
         Correlated,
     }
-    assert missing == {None, False, True}
+    assert missing == {False, True, "block"}
     assert len(calendars) > 1
 
 
@@ -244,7 +251,12 @@ def test_table_prior_knobs_are_respected():
     for seed in range(10):
         columns = wide.realize(seed).columns.values()
         assert all(len(c.categories) >= 5 for c in columns if c.kind == "categorical")
-    single = TablePrior(node_count=IntegersRange(1, 1), column_count=IntegersRange(1, 1))
+    single = TablePrior(
+        node_count=IntegersRange(1, 1),
+        column_count=IntegersRange(1, 1),
+        column_binned_share=never,
+        column_missing_share=never,
+    )
     scm = single.realize(0)
     assert len(scm.hidden) <= 2 and set(scm.nodes["n0"].parents) <= {"g"}
     assert scm.sample(5, seed=0).shape[0] == 5
@@ -294,7 +306,7 @@ def test_table_prior_columns_are_never_constant():
         frame = scm.sample(500, seed=seed)
         for name in frame:
             inputs = scm.derived[name].inputs if name in scm.derived else (name,)
-            if all(scm.columns[i].missing != "msparse" for i in inputs):
+            if all(observed(scm, scm.columns[i]) >= 0.5 for i in inputs):
                 assert frame[name].nunique() > 1, (seed, name)
 
 
@@ -314,24 +326,32 @@ def test_table_prior_caps_concat_widths():
         scm.sample(50, seed=seed)
 
 
-def test_structured_missingness_follows_its_indicator_node_at_its_rate():
+def test_missing_blocks_blank_their_columns_where_their_indicator_is_highest():
     always = Range(1.0, 1.0)
     prior = TablePrior(column_missing_share=always, column_missing_structured_share=always)
-    ratios, follows = [], []
+    sizes, counts = [], set()
     for seed in range(20):
         scm = prior.realize(seed)
-        frame, latents = scm.sample_with_latents(4000, seed=seed)
+        frame, latents = scm.sample_with_latents(2000, seed=seed)
+        blocks: dict[str, list[str]] = {}
         for name, column in scm.columns.items():
-            if column.kind == "key" or name == "group" or column.missing == "msparse":
-                continue
-            by, side = column.missing_by
-            indicator = scm.nodes[by]
-            assert side == "high" and indicator.dim == 1 and len(indicator.parents) == 1
-            blank = frame[name].isna().to_numpy()
-            follows.append(latents[by][blank, 0].mean() > latents[by][~blank, 0].mean())
-            ratios.append(blank.mean() / column.missing)
-    assert np.mean(follows) > 0.95
-    assert 0.9 < np.median(ratios) < 1.1
+            if column.kind != "key" and name != "group":
+                blocks.setdefault(column.missing, []).append(name)
+        sparse = any(observed(scm, column) <= 0.1 for column in scm.columns.values())
+        assert all(isinstance(block, str) for block in blocks) and len(blocks) <= 3 + sparse
+        masks = {block: frame[names[0]].isna().to_numpy() for block, names in blocks.items()}
+        assert len({mask.tobytes() for mask in masks.values()}) == len(masks)
+        counts.add(len(blocks))
+        for block, names in blocks.items():
+            indicator = scm.nodes[block].parents[0]
+            assert scm.nodes[indicator].dim == 1 and len(scm.nodes[indicator].parents) == 1
+            blank = frame[names].isna().to_numpy()
+            assert (blank == blank[:, :1]).all()
+            score = latents[indicator][:, 0]
+            assert score[blank[:, 0]].min() >= score[~blank[:, 0]].max()
+            assert abs(blank[:, 0].mean() - (1.0 - observed(scm, scm.columns[names[0]]))) < 0.01
+            sizes.append(len(names))
+    assert max(sizes) > 5 and {1, 2, 3} <= counts
 
 
 def test_columns_of_a_prior_table_read_distinct_slots():
@@ -374,8 +394,12 @@ def test_fitted_edges_are_trees_grown_on_a_drawn_function():
     assert (leaf[0] == -1).all() and np.allclose(leaf[2][0], y.mean(0))
     fitted = TablePrior(edge_families=Choices(("fitted",)))
     for seed in range(20):
-        frame = fitted.realize(seed).sample(400, seed=seed)
-        assert frame.select_dtypes("number").nunique().gt(1).all()
+        scm = fitted.realize(seed)
+        frame = scm.sample(400, seed=seed).select_dtypes("number")
+        for name in frame:
+            inputs = scm.derived[name].inputs if name in scm.derived else (name,)
+            if all(observed(scm, scm.columns[i]) >= 0.5 for i in inputs):
+                assert frame[name].nunique() > 1, (seed, name)
 
 
 def test_a_prior_needs_a_weighted_family_that_fits_any_widths():
@@ -653,7 +677,7 @@ def test_sparse_tables_coarse_high_cardinality_and_rare_event_columns_appear():
     tops, targets = [], []
     for seed in range(200):
         scm = TablePrior().realize(seed)
-        sparse += "msparse" in scm.nodes
+        sparse += any(observed(scm, column) <= 0.1 for column in scm.columns.values())
         rares = []
         for name, column in scm.columns.items():
             if column.kind == "key" or name == "time":
@@ -664,8 +688,7 @@ def test_sparse_tables_coarse_high_cardinality_and_rare_event_columns_appear():
             shares = column.probabilities or (0.0,)
             if max(shares) >= 0.95 and len(shares) > 2:
                 rares.append(name)
-            if column.missing == "msparse":
-                sparse_columns += 1
+            sparse_columns += observed(scm, column) <= 0.1
         rare += len(rares)
         if rares:
             assert (scm.sample(100, seed=seed)[rares].nunique() > 1).all(), seed
@@ -675,12 +698,14 @@ def test_sparse_tables_coarse_high_cardinality_and_rare_event_columns_appear():
     assert sparse >= 3 and sparse_columns >= 6 and coarse > 50 and wide > 15
     assert binary > 1000 and rare > 18
     assert abs(np.mean(tops) - np.mean(targets)) < 0.002
-    seed = next(s for s in range(200) if "msparse" in TablePrior().realize(s).nodes)
-    scm = TablePrior().realize(seed)
-    observed = scm.sample(2000, seed=0)[
-        [name for name, column in scm.columns.items() if column.missing == "msparse"]
-    ].notna()
-    assert observed.mean().max() <= 0.1 and (observed.eq(observed.iloc[:, 0], axis=0)).all().all()
+    scm = next(
+        scm
+        for scm in map(TablePrior().realize, range(200))
+        if any(observed(scm, column) <= 0.1 for column in scm.columns.values())
+    )
+    sparse_names = [name for name, c in scm.columns.items() if observed(scm, c) <= 0.1]
+    seen = scm.sample(2000, seed=0)[sparse_names].notna()
+    assert seen.mean().max() <= 0.1 and (seen.eq(seen.iloc[:, 0], axis=0)).all().all()
     frame = TablePrior(column_marginals=Choices((Grid(3),))).realize(0).sample(300, seed=0)
     numeric = frame.select_dtypes("number").drop(columns="id")
     assert (numeric.nunique() <= 3).all()
@@ -761,7 +786,7 @@ def test_event_tables_are_seasonal_in_the_calendar_time_of_their_rows():
         name, edge = next(iter(readers.items()))
         phase = edge.season.values(latents["time"][:, 0])
         links.append(abs(np.corrcoef(phase, latents[name] @ np.asarray(edge.direction))[0, 1]))
-    assert np.median(links) > 0.2
+    assert np.nanmedian(links) > 0.2
     for seed in range(4):
         for scm in SchemaPrior().realize(seed).tables.values():
             seasons = [

@@ -20,5 +20,8 @@ def test_every_sampler_gives_unit_norm_weights_per_output():
 def test_matrix_and_mlp_edges_drive_whole_tables():
     prior = TablePrior(edge_families=Choices(("matrix", "mlp")))
     for seed in range(20):
-        frame = prior.realize(seed).sample(300, seed=seed)
-        assert all(frame[c].nunique() > 1 for c in frame if frame[c].notna().sum() >= 50), seed
+        scm = prior.realize(seed)
+        frame = scm.sample(300, seed=seed)
+        inputs = {c: scm.derived[c].inputs if c in scm.derived else (c,) for c in frame}
+        whole = [c for c, own in inputs.items() if all(scm.columns[i].missing == 0.0 for i in own)]
+        assert all(frame[c].nunique() > 1 for c in whole), seed

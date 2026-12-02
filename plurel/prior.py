@@ -137,6 +137,7 @@ HOLIDAY_COUNT = LogIntegersRange(1, 12)
 HOLIDAY_SCALE = LogRange(0.5, 4.0)
 SPARSE_COLUMN_SHARE = Range(0.5, 0.8)
 SPARSE_OBSERVED = LogRange(0.01, 0.1)
+MISSING_BLOCKS = IntegersRange(1, 3)
 QUADRATIC_MAX_INPUTS = 20
 FEEDBACK_MODES = ("identity", "index", "center", "function")
 DISTANCE_P = LogRange(0.5, 4.0)
@@ -450,12 +451,15 @@ class TablePrior:
             Three times in four, the first binned column of a node feeds its bin back: the node's
             children read each row's bin, as its index, a center along a drawn direction or a
             random function of that center, instead of the node.
-        column_missing_rate: Missing rate of a column that has missingness.
-        column_missing_share: Share of the columns that have missingness. One table in twenty is
-            sparse instead, unless missingness is off: half to four fifths of its columns are observed in 1% to 10% of the
-            rows, the same rows for all of them as far as one shared indicator node decides.
-        column_missing_structured_share: Share of those columns that are missing more often where
-            an indicator node, reading a drawn node, is high, instead of at random.
+        column_missing_rate: Missing rate of a column, or of a block of columns, that has
+            missingness.
+        column_missing_share: Share of the columns that have missingness; past 0 it puts mass on
+            tables with none. One table in twenty is sparse instead, unless missingness is off:
+            half to four fifths of its columns are one block observed in 1% to 10% of the rows.
+        column_missing_structured_share: Share of those columns that join one of one to three
+            blocks instead of going missing at random: a block's columns are all blank on the
+            same rows, where an indicator node reading a drawn node is highest, at the rate its
+            first column drew.
         column_derived_share: Share of the numeric columns, copies included, that get a derived
             column besides `column_count`, below 1; past 0 it puts mass on tables with none. A
             third are rank copies, the column's latent plus a little noise, on its marginal, a
@@ -560,9 +564,9 @@ class TablePrior:
     )
     column_binned_share: Range = Range(-0.4, 1.1)
     column_bin_count: Range = LogIntegersRange(2, 50)
-    column_missing_rate: Range = Range(0.01, 0.1)
-    column_missing_share: Range = Range(0.0, 0.6)
-    column_missing_structured_share: Range = Range(0.0, 1.0)
+    column_missing_rate: Range = LogRange(0.01, 0.5)
+    column_missing_share: Range = Range(-5.0, 0.6)
+    column_missing_structured_share: Range = Range(0.3, 1.0)
     column_derived_share: Range = Range(-0.3, 0.6)
     time_calendars: Choices = Choices(CALENDARS)
     time_span: Range = LogRange(30.0, 7300.0)
@@ -623,11 +627,10 @@ class TablePrior:
         sparse = (
             SPARSE_COLUMN_SHARE.draw(rng) if allowed and rng.random() < SPARSE_TABLE_SHARE else 0.0
         )
+        blocks: dict[int, str] = {}
         if sparse:
-            observed = SPARSE_OBSERVED.draw(rng)
-            nodes["mscore"] = self.indicator(dims, rng)
-            cut = QuantileEdge("mscore", (observed, 1.0 - observed), np.eye(2))
-            nodes["msparse"] = Node(cut, noise=None, onehot=True)
+            blocks[-1] = self.block(nodes, dims, 1.0 - SPARSE_OBSERVED.draw(rng), len(blocks), rng)
+        count = MISSING_BLOCKS.draw(rng)
         read = {parent for node in nodes.values() for parent in node.parents}
         for c in range(self.column_count.draw(rng)):
             if c < len(slots):
@@ -637,16 +640,17 @@ class TablePrior:
             else:
                 break
             missing: float | str = 0.0
-            by = None
             if sparse and rng.random() < sparse:
-                missing, by = "msparse", None
+                missing = blocks[-1]
             elif rng.random() < self.column_missing_share.draw(rng):
                 missing = self.column_missing_rate.draw(rng)
                 if rng.random() < self.column_missing_structured_share.draw(rng):
-                    nodes[f"m{c}"] = self.indicator(dims, rng)
-                    by = f"m{c}"
+                    j = int(rng.integers(count))
+                    if j not in blocks:
+                        blocks[j] = self.block(nodes, dims, missing, len(blocks), rng)
+                    missing = blocks[j]
             gains = nodes[f"n{i}"].gains
-            column = self.column(i, dims[i], categorical[i], missing, by, gains, rng)
+            column = self.column(i, dims[i], categorical[i], missing, gains, rng)
             mode = str(rng.choice(FEEDBACK_MODES))
             fed = f"n{i}" in feedback or f"n{i}" not in read
             if column.probabilities is not None and not fed and mode != "identity":
@@ -880,13 +884,23 @@ class TablePrior:
         family = self.edge_families.without(unfit + exclude).draw(rng)
         return BUILDERS[family](self, parent, d_in, d_out, rng)
 
-    def indicator(self, dims: list[int], rng: np.random.Generator) -> Node:
-        """A numeric node reading one drawn node; a column missing by it is blank more often where
-        it is high, at its missing rate overall."""
+    def block(
+        self,
+        nodes: dict[str, Node],
+        dims: list[int],
+        rate: float,
+        k: int,
+        rng: np.random.Generator,
+    ) -> str:
+        """Add an indicator `m{k}` reading a drawn node and a two-class `mb{k}` blanking its top
+        `rate` of rows; returns `mb{k}`."""
         p = int(rng.integers(len(dims)))
         edge = self.edge(f"n{p}", dims[p], 1, False, rng)
         noise = Affine(self.node_noise_shapes.draw(rng), scale=self.node_noise_std.draw(rng))
-        return Node(edge, noise=noise, standardize=True)
+        nodes[f"m{k}"] = Node(edge, noise=noise, standardize=True)
+        cut = QuantileEdge(f"m{k}", (1.0 - rate, rate), np.eye(2))
+        nodes[f"mb{k}"] = Node(cut, noise=None, onehot=True)
+        return f"mb{k}"
 
     def calendar(self, season: Seasonal | None, rng: np.random.Generator) -> Calendar:
         """A drawn calendar over a drawn span of days up to its end, with a Cox process of events
@@ -970,15 +984,13 @@ class TablePrior:
         dim: int,
         categorical: bool,
         missing: float | str,
-        by: str | None,
         gains: tuple[float, ...] | None,
         rng: np.random.Generator,
     ) -> Column:
-        blanks = {"missing": missing, "missing_by": None if by is None else (by, "high")}
         if categorical:
             categories = tuple(f"c{k}" for k in range(dim))
             whole = Node(ReadEdge(f"n{i}", dim=dim), noise=None)
-            return Column(whole, "categorical", categories=categories, **blanks)
+            return Column(whole, "categorical", categories=categories, missing=missing)
         if dim > 1:
             noise = Affine(self.node_noise_shapes.draw(rng), scale=self.column_noise_std.draw(rng))
             mix = rng.normal(size=(dim, 1)) / np.asarray(gains or (1.0,) * dim)[:, None]
@@ -999,9 +1011,9 @@ class TablePrior:
                 "categorical",
                 categories=categories,
                 probabilities=probabilities,
-                **blanks,
+                missing=missing,
             )
-        return Column(node, marginal=self.column_marginals.draw(rng), **blanks)
+        return Column(node, marginal=self.column_marginals.draw(rng), missing=missing)
 
 
 def _summing(nodes: Mapping[str, Node]) -> list[str]:
