@@ -386,7 +386,8 @@ pixi run test        # the suite
 pixi run lint        # ruff check and format check
 pixi run typecheck   # pyright over the public API
 pixi run examples    # every README block, and each quickstart on its own
-pixi run recipes     # every script in examples/, small, each in its own process
+pixi run recipes     # concept examples and domain recipes, each in its own process
+pixi run analyses    # analyses, figures and realism.py's self-test, small, each in its own process
 pixi run bench       # generation time and memory, see benchmarks/README.md
 pixi run fingerprints  # rewrite this platform's digests, for a change that moves draws on purpose
 ```
