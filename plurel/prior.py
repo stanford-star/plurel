@@ -436,10 +436,14 @@ class TablePrior:
         tree_count: Oblivious trees in a tree edge.
         tree_depth: Depth of each oblivious tree.
         fourier_frequency_count: Random Fourier features in a Fourier edge.
-        column_count: Observed columns besides the key. Each takes its own slot of the nodes while
-            slots are left, then a drawn numeric node at least two wide. A numeric column of a node
+        column_count: Observed columns besides the key. Each is irrelevant at
+            `column_irrelevant_share`, else takes its own slot of the nodes while slots are left,
+            then a drawn numeric node at least two wide. A numeric column of a node
             that wide reads a random projection of the whole node, its gains undone, plus noise,
             so its columns are correlated and none copies another.
+        column_irrelevant_share: Share of the columns that are irrelevant: each reads a fresh root
+            of a drawn `root_noise`, i.i.d. over the rows, that nothing else reads, no node, key or
+            derived column, and is missing only at random; past 0 it puts mass on tables with none.
         column_noise_std: Standard deviation of the noise of a projected column, relative to its
             standardized projection.
         column_marginals: Marginal a numeric column is rank-mapped onto; None keeps the latent,
@@ -470,11 +474,11 @@ class TablePrior:
             blocks instead of going missing at random: a block's columns are all blank on the
             same rows, where an indicator node reading a drawn node is highest, at the rate its
             first column drew.
-        column_derived_share: Share of the numeric columns, copies included, that get a derived
-            column besides `column_count`, below 1; past 0 it puts mass on tables with none. A
-            third are rank copies, the column's latent plus a little noise, on its marginal, a
-            third such copies on a drawn marginal, and a third the column over a copy of a numeric
-            column on a positive marginal, whose values are at least 0.5.
+        column_derived_share: Share of the numeric columns, copies included and irrelevant ones
+            not, that get a derived column besides `column_count`, below 1; past 0 it puts mass on
+            tables with none. A third are rank copies, the column's latent plus a little noise, on
+            its marginal, a third such copies on a drawn marginal, and a third the column over a
+            copy of a numeric column on a positive marginal, whose values are at least 0.5.
         time_calendars: Calendar the time column is drawn from: business hours over flat
             weekdays, a work week, evenings and weekends, or always on. Its end and weights are
             kept; its start, growth, wander, resolution and season are drawn.
@@ -549,6 +553,7 @@ class TablePrior:
     tree_depth: Range = IntegersRange(1, 7)
     fourier_frequency_count: int = 16
     column_count: Range = IntegersRange(2, 100)
+    column_irrelevant_share: Range = Range(-1.5, 0.5)
     column_noise_std: Range = LogRange(0.03, 0.5)
     column_marginals: Choices = Choices(
         (
@@ -645,23 +650,31 @@ class TablePrior:
             blocks[-1] = self.block(nodes, dims, 1.0 - SPARSE_OBSERVED.draw(rng), len(blocks), rng)
         count = MISSING_BLOCKS.draw(rng)
         read = {parent for node in nodes.values() for parent in node.parents}
+        irrelevant, taken = self.column_irrelevant_share.draw(rng), 0
         for c in range(self.column_count.draw(rng)):
-            if c < len(slots):
-                i = slots[c]
+            unread = rng.random() < irrelevant
+            if unread:
+                i = -1
+            elif taken < len(slots):
+                i, taken = slots[taken], taken + 1
             elif wide:
                 i = int(rng.choice(wide))
             else:
                 break
             missing: float | str = 0.0
-            if sparse and rng.random() < sparse:
+            if sparse and not unread and rng.random() < sparse:
                 missing = blocks[-1]
             elif rng.random() < self.column_missing_share.draw(rng):
                 missing = self.column_missing_rate.draw(rng)
-                if rng.random() < self.column_missing_structured_share.draw(rng):
+                if not unread and rng.random() < self.column_missing_structured_share.draw(rng):
                     j = int(rng.integers(count))
                     if j not in blocks:
                         blocks[j] = self.block(nodes, dims, missing, len(blocks), rng)
                     missing = blocks[j]
+            if unread:
+                root = Node(noise=self.root_noise.draw(rng), standardize=True)
+                columns[f"col{c}"] = self.coded(self.observe(root, missing, rng), rng)
+                continue
             gains = nodes[f"n{i}"].gains
             column = self.column(i, dims[i], categorical[i], missing, gains, rng)
             mode = str(rng.choice(FEEDBACK_MODES))
@@ -718,7 +731,11 @@ class TablePrior:
         self, columns: dict[str, Column | PrimaryKey | Derived], rng: np.random.Generator
     ) -> None:
         """Add the derived columns of `column_derived_share`, named `d0`, `d1` and on."""
-        numeric = [n for n, c in columns.items() if isinstance(c, Column) and c.kind == "numeric"]
+        numeric = [
+            n
+            for n, c in columns.items()
+            if isinstance(c, Column) and c.kind == "numeric" and c.node.parents
+        ]
         share, start = self.column_derived_share.draw(rng), len(columns)
         for name in numeric:
             if rng.random() >= share:
@@ -1018,6 +1035,10 @@ class TablePrior:
             node = Node(MatrixEdge(f"n{i}", mix), noise=noise, standardize=True)
         else:
             node = Node(ReadEdge(f"n{i}"), noise=None)
+        return self.observe(node, missing, rng)
+
+    def observe(self, node: Node, missing: float | str, rng: np.random.Generator) -> Column:
+        """A column of a one-wide node, binned at `column_binned_share`, else on a drawn marginal."""
         if rng.random() < self.column_binned_share.draw(rng):
             if rng.random() < HIGH_CARDINALITY_SHARE:
                 k = HIGH_CARDINALITY.draw(rng)
