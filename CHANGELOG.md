@@ -9,6 +9,11 @@ here.
 
 PluRel v2 is under active development toward a v2-alpha release.
 
+- **Moves draws** of `TablePrior` and `SchemaPrior`: a binned column's category shares are drawn
+  from a Dirichlet around Zipf-like shares in a drawn order (was a flat Dirichlet), at a
+  concentration of half to five times the categories, so one category leads more often and the
+  rest thin out in a heavy tail, each keeping at least about 5% of an even share; the separate
+  rare-event draw is unchanged.
 - **Moves draws** of `SchemaPrior`: entities arrive and leave. `ForeignKey` gains `ended` and
   `returns`, with `created`: each parent row's end of activity and its chance of being back over
   each span of its own lifetime after it, drawn once per parent row for every key that reads
