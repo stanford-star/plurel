@@ -4,7 +4,7 @@ from dataclasses import dataclass, fields, replace
 import numpy as np
 
 from plurel.columns import DEFAULT_CALENDAR, Column
-from plurel.declare import ForeignKey, PrimaryKey
+from plurel.declare import Derived, ForeignKey, PrimaryKey
 from plurel.distributions import (
     Affine,
     AutoRegressive,
@@ -87,6 +87,8 @@ ZERO_INFLATED = tuple(
 )
 OUTLIERS = Mixture((Normal(), Normal(0.0, 8.0)), (0.97, 0.03))
 COARSE = (Grid(2), Grid(3), Grid(5, 0.5), Grid(8, 0.25))
+HEAVY = (StudentT(1.0), LogNormal(0.0, 2.0))
+FLAT = (Mixture((Normal(-1.5, 0.5), Normal(1.5, 0.5))), Beta(0.5, 0.5))
 HIGH_CARDINALITY_SHARE = 0.1
 HIGH_CARDINALITY = LogIntegersRange(200, 2000)
 ZIPF_EXPONENT = Range(0.5, 1.5)
@@ -114,6 +116,17 @@ FITTED_DEPTH = IntegersRange(2, 9)
 FITTED_TREES = LogIntegersRange(1, 16)
 FITTED_TARGETS = ("matrix", "mlp", "gp", "quadratic")
 NODE_SCALE = LogRange(0.1, 10.0)
+POSITIVE = (
+    Affine(LogNormal(), loc=1.0),
+    Affine(Poisson(3.0), loc=1.0),
+    Affine(Gamma(2.0), loc=0.5),
+)
+DERIVATIONS = ("ratio", "copy", "transform")
+COPY_NOISE = LogRange(0.01, 0.3)
+
+
+def _ratio(numerator: np.ndarray, denominator: np.ndarray) -> np.ndarray:
+    return numerator / denominator
 
 
 def _linear(prior, parent: str, d_in: int, d_out: int, rng: np.random.Generator) -> Edge:
@@ -345,7 +358,8 @@ class TablePrior:
             standardized projection.
         column_marginals: Marginal a numeric column is rank-mapped onto; None keeps the latent,
             a mixture with a point mass gives a zero-inflated column, one with a wide component
-            gives outliers, and a `Grid` gives a coarse column of a few ordered levels.
+            gives outliers, a `Grid` gives a coarse column of a few ordered levels, Cauchy and a wide
+            lognormal very heavy tails, and two separated modes or a U-shaped beta flat ones.
         column_binned_share: Share of the numeric columns that are binned into categories instead;
             past 0 or 1 it puts mass on tables with no binned column or only binned ones. While
             positive, a quarter of the tables also get a `group` column, besides `column_count`.
@@ -360,6 +374,11 @@ class TablePrior:
             rows, the same rows for all of them as far as one shared indicator node decides.
         column_missing_structured_share: Share of those columns that are missing more often where
             an indicator node, reading a drawn node, is high, instead of at random.
+        column_derived_share: Share of the numeric columns, copies included, that get a derived
+            column besides `column_count`, below 1; past 0 it puts mass on tables with none. A
+            third are rank copies, the column's latent plus a little noise, on its marginal, a
+            third such copies on a drawn marginal, and a third the column over a copy of a numeric
+            column on a positive marginal, whose values are at least 0.5.
         time_calendars: Calendar the time column is drawn from: business hours over flat
             weekdays, a work week, evenings and weekends, or always on.
     """
@@ -444,14 +463,18 @@ class TablePrior:
             *ZERO_INFLATED,
             OUTLIERS,
             *COARSE,
+            *HEAVY,
+            *FLAT,
         ),
-        (3.0, 1.0, 1.0, 1.0, 1.0, 1.0, 0.7, 0.7, 0.7, 0.7, 0.7, 1.0, 1.0, 0.5, 0.4, 0.4, 0.4, 0.4),
+        (3.0, 1.0, 1.0, 1.0, 1.0, 1.0, 0.7, 0.7, 0.7, 0.7, 0.7, 1.0, 1.0, 0.5, 0.4, 0.4, 0.4, 0.4)
+        + (0.7, 0.7, 0.7, 0.7),
     )
     column_binned_share: Range = Range(-0.4, 1.1)
     column_bin_count: Range = LogIntegersRange(2, 50)
     column_missing_rate: Range = Range(0.01, 0.1)
     column_missing_share: Range = Range(0.0, 0.6)
     column_missing_structured_share: Range = Range(0.0, 1.0)
+    column_derived_share: Range = Range(-0.3, 0.6)
     time_calendars: Choices = Choices(CALENDARS)
 
     def __post_init__(self) -> None:
@@ -461,6 +484,8 @@ class TablePrior:
             raise ValueError(
                 "edge_families needs a family that fits any widths, with a positive weight"
             )
+        if self.column_derived_share.high >= 1:
+            raise ValueError("column_derived_share must stay below 1, or copies never end")
 
     def warp(self, rng: np.random.Generator) -> "TablePrior":
         return _warped(self, rng)
@@ -538,6 +563,7 @@ class TablePrior:
         for name, node in nodes.items():
             if name[0] in "nm" and any(edge.parent in feedback for edge in node.edges):
                 nodes[name] = replace(node, edges=tuple(_reparent(e, feedback) for e in node.edges))
+        self.derive(columns, rng)
         if self.column_binned_share.high > 0 and rng.random() < GROUPED_SHARE:
             columns["group"] = self.group(nodes, rng)
         if time and self.root_series_share.high > 0 and rng.random() < DRIFTING_SHARE:
@@ -569,6 +595,44 @@ class TablePrior:
         edges = tuple(self.edge(f"n{p}", dims[p], w, False, rng) for p, w in zip(sources, widths))
         noise = Affine(self.node_noise_shapes.draw(rng), scale=self.node_noise_std.draw(rng))
         return Node(edges, op, noise=noise, standardize=True, **self.reach(dims[i], rng))
+
+    def derive(
+        self, columns: dict[str, Column | PrimaryKey | Derived], rng: np.random.Generator
+    ) -> None:
+        """Add the derived columns of `column_derived_share`, named `d0`, `d1` and on."""
+        numeric = [n for n, c in columns.items() if isinstance(c, Column) and c.kind == "numeric"]
+        share, start = self.column_derived_share.draw(rng), len(columns)
+        for name in numeric:
+            if rng.random() >= share:
+                continue
+            kind = str(rng.choice(DERIVATIONS))
+            if kind == "ratio":
+                positive = POSITIVE[rng.integers(len(POSITIVE))]
+                below = self.duplicate(columns, str(rng.choice(numeric)), positive, start, rng)
+                bound = {"numerator": name, "denominator": below}
+                doc = "numerator over denominator"
+                columns[f"d{len(columns) - start}"] = Derived(_ratio, doc, columns=bound)
+                numeric.append(below)
+            else:
+                same = kind == "copy"
+                marginal = columns[name].marginal if same else self.column_marginals.draw(rng)
+                numeric.append(self.duplicate(columns, name, marginal, start, rng))
+
+    def duplicate(
+        self,
+        columns: dict[str, Column | PrimaryKey | Derived],
+        name: str,
+        marginal: Distribution | None,
+        start: int,
+        rng: np.random.Generator,
+    ) -> str:
+        """Add a rank copy of numeric column `name`: its latent plus a little noise, on `marginal`,
+        with its missing rate and mechanism; returns the copy's name."""
+        noise = Normal(0.0, COPY_NOISE.draw(rng))
+        node = Node(ReadEdge(name), noise=noise, standardize=True)
+        copied = f"d{len(columns) - start}"
+        columns[copied] = replace(columns[name], node=node, marginal=marginal)
+        return copied
 
     def group(self, nodes: dict[str, Node], rng: np.random.Generator) -> Column:
         """Make the table grouped: a group root whose levels a `group` column records, with Zipf-like

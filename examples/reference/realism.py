@@ -160,7 +160,23 @@ def shape(frames: dict[str, pd.DataFrame], described: dict) -> dict[str, float]:
     }
 
 
+def recorded(described: dict) -> dict:
+    """The description as an export records it: a derived column is a numeric one."""
+    tables = {
+        name: table
+        | {
+            "columns": {
+                c: column | {"kind": "numeric"} if column["kind"] == "derived" else column
+                for c, column in table["columns"].items()
+            }
+        }
+        for name, table in described["tables"].items()
+    }
+    return described | {"tables": tables}
+
+
 def profile(frames: dict[str, pd.DataFrame], described: dict) -> dict[str, float]:
+    described = recorded(described)
     return structure(described) | data(frames, described) | shape(frames, described)
 
 
