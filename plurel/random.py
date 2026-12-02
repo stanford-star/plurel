@@ -56,6 +56,7 @@ class Range:
     low: float
     high: float
     shape: tuple[float, float] | None = None
+    fixed: bool = False
 
     def __post_init__(self) -> None:
         if self.low > self.high:
@@ -74,7 +75,10 @@ class Range:
     def warp(self, rng: np.random.Generator) -> "Range":
         """A preference within the range. Warping a warped range draws the new preference near
         the old one, so preferences nest, a table's within its database's: from the old shape,
-        made at least as concentrated as a uniform, which never pushes them to the range's ends."""
+        made at least as concentrated as a uniform, which never pushes them to the range's ends.
+        A fixed range is returned as it is."""
+        if self.fixed:
+            return self
         if self.shape is None:
             location = _open_unit(rng)
         else:

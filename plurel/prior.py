@@ -458,7 +458,7 @@ class TablePrior:
         node_count: Nodes in the table's DAG.
         node_layouts: DAG generator for the node graph.
         node_width: Latent dimensions of a numeric node; a concat node has its parents' widths
-            together.
+            together, and `column_count` may widen the last node to two.
         node_max_width: Widest a concat node may be; one whose parents' widths sum past it
             reduces them with sum instead. Concat widths compound through a DAG with several
             paths (thousands at 16 nodes). None leaves them unbounded.
@@ -498,11 +498,14 @@ class TablePrior:
         tree_count: Oblivious trees in a tree edge.
         tree_depth: Depth of each oblivious tree.
         fourier_frequency_count: Random Fourier features in a Fourier edge.
-        column_count: Observed columns besides the key. Each is irrelevant at
-            `column_irrelevant_share`, else takes its own slot of the nodes while slots are left,
-            then a drawn numeric node at least two wide. A numeric column of a node
-            that wide reads a random projection of the whole node, its gains undone, plus noise,
-            so its columns are correlated and none copies another.
+        column_count: Observed columns besides the key; by default fixed on a log scale: most
+            tables have a few to a few dozen, a thin tail reaches thousands with few causes. Each is
+            irrelevant at `column_irrelevant_share`, else takes its own slot of the nodes while
+            slots are left, then a drawn numeric node at least two wide; when more columns than
+            slots are drawn and no node is that wide, the last node becomes one, numeric even if
+            it was categorical. A column of a node that wide reads a random projection of the
+            whole node, its gains undone, plus noise, so its columns are correlated and none
+            copies another.
         column_irrelevant_share: Share of the columns that are irrelevant: each reads a fresh root
             of a drawn `root_noise`, i.i.d. over the rows, that nothing else reads, no node, key or
             derived column, and is missing only at random; past 0 it puts mass on tables with none.
@@ -620,7 +623,7 @@ class TablePrior:
     tree_count: Range = LogIntegersRange(1, 128)
     tree_depth: Range = IntegersRange(1, 7)
     fourier_frequency_count: int = 16
-    column_count: Range = IntegersRange(2, 100)
+    column_count: Range = LogIntegersRange(2, 2000, shape=(2.0, 4.0), fixed=True)
     column_irrelevant_share: Range = Range(-1.5, 0.5)
     column_noise_std: Range = LogRange(0.03, 0.5)
     column_marginals: Choices = Choices(
@@ -698,6 +701,10 @@ class TablePrior:
                 dims.append(sum(dims[p] for p in parents[i]))
             else:
                 dims.append(self.node_width.draw(rng))
+        width = self.column_count.draw(rng)
+        offered = sum(1 if categorical[i] else dims[i] for i in range(n))
+        if width > offered and all(categorical[i] or dims[i] == 1 for i in range(n)):
+            categorical[-1], dims[-1] = False, max(self.node_width.draw(rng), 2)
         nodes = {
             f"n{i}": self.node(parents[i], ops[i], dims, i, categorical, rng, time)
             for i in range(n)
@@ -719,16 +726,14 @@ class TablePrior:
         count = MISSING_BLOCKS.draw(rng)
         read = {parent for node in nodes.values() for parent in node.parents}
         irrelevant, taken = self.column_irrelevant_share.draw(rng), 0
-        for c in range(self.column_count.draw(rng)):
+        for c in range(width):
             unread = rng.random() < irrelevant
             if unread:
                 i = -1
             elif taken < len(slots):
                 i, taken = slots[taken], taken + 1
-            elif wide:
-                i = int(rng.choice(wide))
             else:
-                break
+                i = wide[rng.integers(len(wide))]
             missing: float | str = 0.0
             if sparse and not unread and rng.random() < sparse:
                 missing = blocks[-1]
@@ -813,7 +818,9 @@ class TablePrior:
             kind = str(rng.choice(DERIVATIONS))
             if kind == "ratio":
                 positive = POSITIVE[rng.integers(len(POSITIVE))]
-                below = self.duplicate(columns, str(rng.choice(numeric)), positive, start, rng)
+                below = self.duplicate(
+                    columns, numeric[rng.integers(len(numeric))], positive, start, rng
+                )
                 bound = {"numerator": name, "denominator": below}
                 doc = "numerator over denominator"
                 columns[f"d{len(columns) - start}"] = Derived(_ratio, doc, columns=bound)
@@ -1265,7 +1272,7 @@ class SchemaPrior:
     Attributes:
         table_count: Tables in the database.
         table_layouts: DAG generator for the table graph.
-        table_prior: Prior of every table.
+        table_prior: Prior of every table; its default draws `column_count` up to 100.
         entity_row_count: Most rows of a table that other tables reference. A table that static
             tables reference has at most each one's rows over a ratio of 1 to 100 drawn per key,
             and at least the rows its links need.
@@ -1324,7 +1331,7 @@ class SchemaPrior:
             ErdosRenyi(0.4),
         )
     )
-    table_prior: TablePrior = TablePrior()
+    table_prior: TablePrior = TablePrior(column_count=IntegersRange(2, 100))
     entity_row_count: Range = LogIntegersRange(500, 1000)
     activity_row_count: Range = LogIntegersRange(10_000, 30_000)
     link_level_count: Range = IntegersRange(1, 5)
