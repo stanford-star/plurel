@@ -1001,6 +1001,31 @@ def test_event_tables_are_seasonal_in_the_calendar_time_of_their_rows():
             assert not any(isinstance(e, SeasonEdge) for node in nodes for e in node.edges)
 
 
+def test_noise_spreads_follow_a_parent_or_the_level_of_a_time_series():
+    spread, numeric = 0, 0
+    for seed in range(20):
+        for name, node in TablePrior().realize(seed).nodes.items():
+            if name[0] == "n" and node.parents and not node.onehot:
+                numeric += 1
+                spread += node.spread is not None
+                assert node.spread is None or node.spread.parent in {e.parent for e in node.local}
+    assert 0.5 < spread / numeric < 0.9
+    rng = np.random.default_rng(0)
+    spreads = np.array([TablePrior().warp(rng).series(rng).spread for _ in range(300)])
+    assert 0.5 < np.mean(spreads != 0.0) < 0.9 and np.mean(spreads < 0.0) < np.mean(spreads > 0.0)
+    spreads = 0
+    for seed in range(3):
+        schema = SchemaPrior(**SMALL).realize(seed)
+        spreads += sum(
+            node.spread is not None
+            for table in schema.tables.values()
+            for node in table.nodes.values()
+        )
+        latents = schema.sample_with_latents(SchemaPrior(**SMALL).rows(schema, seed), seed=seed)[1]
+        assert all(np.isfinite(v).all() for table in latents.values() for v in table.values())
+    assert spreads
+
+
 def test_event_tables_of_a_database_share_a_span_and_draw_their_own_volume():
     prior, seen = SchemaPrior(**SMALL), 0
     for seed in range(8):

@@ -125,6 +125,8 @@ REGIME_SWITCHES = LogRange(1.0, 10.0)
 REGIME_LEVEL = LogRange(1.0, 10.0)
 REGIME_VOLATILITY = LogRange(1.0, 10.0)
 VOLATILITY_FALLING_SHARE = 0.25
+SPREAD_SHARE = 0.7
+SPREAD_SLOPE = LogRange(0.5, 2.0)
 CLUSTERED_SHARE = 0.5
 CLUSTER_RHO = Range(0.8, 0.99)
 CLUSTER_SPREAD = LogRange(0.2, 0.8)
@@ -696,6 +698,7 @@ class TablePrior:
         for name, node in nodes.items():
             if name[0] in "nm" and any(edge.parent in feedback for edge in node.edges):
                 nodes[name] = replace(node, edges=tuple(_reparent(e, feedback) for e in node.edges))
+        self.spreads(nodes, rng)
         self.derive(columns, rng)
         if self.column_binned_share.high > 0 and rng.random() < GROUPED_SHARE:
             columns["group"] = self.coded(self.group(nodes, rng), rng)
@@ -853,6 +856,22 @@ class TablePrior:
                 )
         return season
 
+    def spreads(self, nodes: dict[str, Node], rng: np.random.Generator) -> None:
+        """Give a share of the numeric drawn nodes that read others noise whose spread follows one
+        of their parents."""
+        for name, node in nodes.items():
+            if name[0] == "n" and node.parents and not node.onehot and node.noise is not None:
+                if rng.random() < SPREAD_SHARE:
+                    parent = str(rng.choice(node.parents))
+                    nodes[name] = replace(node, spread=self.spread(nodes[parent], parent, rng))
+
+    def spread(self, parent: Node, name: str, rng: np.random.Generator) -> MatrixEdge:
+        """A log noise scale a drawn slope times a unit direction of the parent `name`, its gains
+        and scale undone."""
+        direction = rng.normal(size=parent.dim)
+        direction *= SPREAD_SLOPE.draw(rng) / np.linalg.norm(direction) / parent.scale
+        return MatrixEdge(name, (direction / np.asarray(parent.gains or 1.0))[:, None])
+
     def season(self, rng: np.random.Generator) -> Seasonal:
         """Cycles at a drawn subset of day, week, month and year, each with up to three harmonics
         and a random phase, and half the time a step on a few days of the year."""
@@ -988,7 +1007,11 @@ class TablePrior:
             )
             if rng.random() < SHOCK_SHARE
         )
-        return TimeSeries(trend, cycle, noise, shocks)
+        spread = 0.0
+        if rng.random() < SPREAD_SHARE:
+            spread = SPREAD_SLOPE.draw(rng)
+            spread *= -1.0 if rng.random() < VOLATILITY_FALLING_SHARE else 1.0
+        return TimeSeries(trend, cycle, noise, shocks, spread)
 
     def regimes(self, rho: float, std: float, rng: np.random.Generator) -> Regimes:
         """A regime-switching series noise: levels a drawn multiple of `std` apart, volatilities up
