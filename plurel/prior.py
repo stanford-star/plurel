@@ -1,6 +1,7 @@
 from collections.abc import Callable, Hashable, Mapping
 from dataclasses import dataclass, fields, replace
 from functools import partial
+from typing import TypeGuard
 
 import numpy as np
 import pandas as pd
@@ -1277,9 +1278,10 @@ def _wire(
     return chosen
 
 
-def _drawn(name: str) -> bool:
-    """Whether `name` is a drawn node of a table's DAG."""
-    return name[0] == "n" and name[1:].isdigit()
+def _readable(column: object) -> TypeGuard[Column]:
+    """Whether `column` records a drawn node or a binned node held from its readers."""
+    parents = column.node.parents if isinstance(column, Column) else ()
+    return bool(parents) and all(p[0] in "ns" and p[1:].isdigit() for p in parents)
 
 
 def _read(scm: Table, names: list[str]) -> list[str]:
@@ -1392,8 +1394,9 @@ class SchemaPrior:
             child into the parent.
         aggregate_count: Child node summaries fed into the parent per such key.
         aggregates: Aggregation a summary edge draws from.
-        readout_share: Share of the columns that read drawn nodes, in a table with keys to other
-            tables, that also read a parent directly: a drawn key gathers a node that the parent's
+        readout_share: Share of the columns recording a drawn node or a binned node held back
+            from its readers, in a table with keys to other tables, that also read a parent
+            directly: a drawn key gathers a node that the parent's
             columns read, projected to one dimension and at normal scores, and the column adds it,
             half the time as it is and otherwise through a non-decreasing transform, to its own
             value at normal scores; a one-hot column's class scores shift along a drawn direction
@@ -1439,7 +1442,7 @@ class SchemaPrior:
     aggregate_share: Range = Range(0.3, 1.0)
     aggregate_count: Range = IntegersRange(1, 3)
     aggregates: Choices = Choices(("count", "sum", "mean", "max", "min"))
-    readout_share: Range = Range(0.5, 1.0)
+    readout_share: Range = Range(0.75, 1.0)
     readout_weight: Range = LogRange(0.5, 2.0)
 
     def __post_init__(self) -> None:
@@ -1673,8 +1676,7 @@ class SchemaPrior:
             return scm
         entries, share = dict(scm.table), self.readout_share.draw(rng)
         for column_name, column in scm.columns.items():
-            parents = column.node.parents if isinstance(column, Column) else ()
-            if not parents or not all(_drawn(p) for p in parents) or rng.random() >= share:
+            if not _readable(column) or rng.random() >= share:
                 continue
             key = str(rng.choice(ups))
             parent = keys[key].parent
@@ -1682,7 +1684,8 @@ class SchemaPrior:
             d_in, dim = tables[parent].nodes[source].dim, column.node.dim
             projection = weights(str(rng.choice(tuple(SAMPLERS))), d_in, 1, rng)
             own, gathered = f"o_{column_name}", f"x_{column_name}"
-            entries[own] = column.node
+            held = next((p for p in column.node.parents if p[0] == "s"), None)
+            entries[own] = column.node if held is None else entries[held]
             entries[gathered] = Node(
                 MatrixEdge(Foreign(key, source), projection), noise=None, normal_scores=True
             )
@@ -1695,7 +1698,10 @@ class SchemaPrior:
                 entries[scored] = Node(ReadEdge(own), noise=None, normal_scores=True)
                 term = LinearEdge(gathered, weight, READOUT_TRANSFORMS.draw(rng))
                 node = Node((ReadEdge(scored), term), noise=None)
-            entries[column_name] = replace(column, node=node)
+            if held is None:
+                entries[column_name] = replace(column, node=node)
+            else:
+                entries[held] = node
         return scm.like(entries)
 
     def timed(self, references: Mapping[str, list[str]], rng: np.random.Generator) -> set[str]:

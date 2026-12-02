@@ -737,7 +737,7 @@ def test_schema_prior_columns_read_a_parent_node_across_a_key():
         readout_share=Range(1.0, 1.0),
         readout_weight=Range(1.0, 1.0),
     )
-    agree, covered = [], []
+    agree, covered, roots = [], [], []
     for seed in range(6):
         schema = prior.realize(seed)
         frames, latents = schema.sample_with_latents(prior.rows(schema, seed), seed=seed)
@@ -746,11 +746,14 @@ def test_schema_prior_columns_read_a_parent_node_across_a_key():
                 continue
             for name, column in scm.columns.items():
                 own = scm.nodes.get(f"o_{name}", scm.nodes.get(name))
-                if own is None or not own.parents:
-                    continue
-                if not all(p[0] == "n" and p[1:].isdigit() for p in own.parents):
+                if own is None or getattr(column, "kind", None) == "timestamp":
                     continue
                 gathered = f"x_{name}"
+                if not own.parents:
+                    roots.append(gathered in scm.nodes)
+                    continue
+                if not all(p[0] in "ns" and p[1:].isdigit() for p in own.parents):
+                    continue
                 covered.append(gathered in ancestors(scm, name))
                 if not covered[-1]:
                     continue
@@ -772,6 +775,7 @@ def test_schema_prior_columns_read_a_parent_node_across_a_key():
                     ranks = values[seen].rank().to_numpy()
                     agree.append(abs(np.corrcoef(ranks, latents[table][gathered][seen, 0])[0, 1]))
     assert np.mean(covered) > 0.9 and len(agree) > 20 and np.median(agree) > 0.3
+    assert len(roots) > 5 and not any(roots)
 
 
 def test_schema_prior_knobs_switch_cross_table_structure_off():

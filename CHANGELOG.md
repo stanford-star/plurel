@@ -9,6 +9,12 @@ here.
 
 PluRel v2 is under active development toward a v2-alpha release.
 
+- **Moves draws** of `SchemaPrior`: more columns read their parents directly. `readout_share`
+  now draws from binned columns held back from their readers as well as columns of drawn nodes;
+  a held column's readout goes into the held node, so its readers see the bin it records. Its
+  default becomes `Range(0.75, 1.0)` instead of `Range(0.5, 1.0)`. Irrelevant, copied, derived,
+  group and composition columns are left alone.
+
 - **Moves draws** in the last bits wherever a node standardizes its signal: `standardize` centers
   twice, so a signal far from zero against its spread comes out at zero mean instead of shifted by
   rounding; a shifted entity vitality had put every creation after the database's events. A key
