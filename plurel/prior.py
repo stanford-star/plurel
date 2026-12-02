@@ -456,7 +456,9 @@ class TablePrior:
     signal, so noise, bias and crossing terms are at unit scale.
 
     Attributes:
-        node_count: Nodes in the table's DAG.
+        node_count: Nodes in the table's DAG, capped by `node_column_ratio`.
+        node_column_ratio: Caps `node_count` at this many nodes per drawn column, rounded up and
+            at least two; None leaves it alone.
         node_layouts: DAG generator for the node graph.
         node_width: Latent dimensions of a numeric node; a concat node has its parents' widths
             together, and `column_count` may widen the last node to two.
@@ -565,6 +567,7 @@ class TablePrior:
     """
 
     node_count: Range = LogIntegersRange(2, 32)
+    node_column_ratio: float | None = 1.5
     node_layouts: Choices = Choices(
         (
             RandomCauchy(),
@@ -677,6 +680,13 @@ class TablePrior:
             )
         if self.column_derived_share.high >= 1:
             raise ValueError("column_derived_share must stay below 1, or copies never end")
+        if self.node_column_ratio is not None:
+            if not 0 < self.node_column_ratio < np.inf:
+                raise ValueError("node_column_ratio must be positive and finite")
+            if self.node_count.low > max(
+                2, np.ceil(self.node_column_ratio * self.column_count.low)
+            ):
+                raise ValueError("node_count starts above node_column_ratio allows; set it to None")
 
     def warp(self, rng: np.random.Generator) -> "TablePrior":
         return _warped(self, rng)
@@ -686,7 +696,9 @@ class TablePrior:
         return self.warp(rng).build(rng, time=time)
 
     def build(self, rng: np.random.Generator, time: bool) -> Table:
-        n = self.node_count.draw(rng)
+        width, n = self.column_count.draw(rng), self.node_count.draw(rng)
+        if self.node_column_ratio is not None:
+            n = min(n, max(2, int(np.ceil(self.node_column_ratio * width))))
         parents = self.node_layouts.draw(rng).sample(n, rng)
         categorical = rng.random(n) < self.node_categorical_share.draw(rng)
         ops = [
@@ -704,7 +716,6 @@ class TablePrior:
                 dims.append(sum(dims[p] for p in parents[i]))
             else:
                 dims.append(self.node_width.draw(rng))
-        width = self.column_count.draw(rng)
         offered = sum(1 if categorical[i] else dims[i] for i in range(n))
         if width > offered and all(categorical[i] or dims[i] == 1 for i in range(n)):
             categorical[-1], dims[-1] = False, max(self.node_width.draw(rng), 2)
