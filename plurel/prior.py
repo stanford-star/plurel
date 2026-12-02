@@ -70,6 +70,7 @@ from plurel.layouts import (
     BarabasiAlbert,
     ErdosRenyi,
     Layered,
+    Parents,
     RandomCauchy,
     RandomTree,
     ReverseRandomTree,
@@ -261,6 +262,25 @@ def _zipf(k: int, rng: np.random.Generator) -> np.ndarray:
     """Zipf-like shares of `k` levels in a drawn order."""
     sizes = np.arange(1, k + 1) ** -ZIPF_EXPONENT.draw(rng)
     return rng.permutation(sizes / sizes.sum())
+
+
+def _bound(
+    dims: list[int],
+    parents: Parents,
+    ops: list[str],
+    categorical: np.ndarray,
+    reads: np.ndarray,
+) -> None:
+    """Narrow each numeric node read by k columns to at most k dimensions, summing a concat past that."""
+    for i, k in enumerate(reads):
+        if categorical[i]:
+            continue
+        if ops[i] == "concat":
+            dims[i] = sum(dims[p] for p in parents[i])
+            if k and dims[i] > k:
+                ops[i] = "sum"
+        if k:
+            dims[i] = min(dims[i], int(k))
 
 
 def _levels(count: Range, rng: np.random.Generator) -> int:
@@ -471,7 +491,9 @@ class TablePrior:
             at least two; None leaves it alone.
         node_layouts: DAG generator for the node graph.
         node_width: Latent dimensions of a numeric node; a concat node has its parents' widths
-            together, and `column_count` may widen the last node to two.
+            together, and `column_count` may widen the last node to two. A node that columns read
+            is at most as wide as the number of columns reading it; a concat node past that sums
+            its parents.
         node_max_width: Widest a concat node may be; one whose parents' widths sum past it
             reduces them with sum instead. Concat widths compound through a DAG with several
             paths (thousands at 16 nodes). None leaves them unbounded.
@@ -740,16 +762,18 @@ class TablePrior:
         offered = sum(1 if categorical[i] else dims[i] for i in range(n))
         if width > offered and all(categorical[i] or dims[i] == 1 for i in range(n)):
             categorical[-1], dims[-1] = False, max(self.node_width.draw(rng), 2)
-        nodes = {
-            f"n{i}": self.node(parents[i], ops[i], dims, i, categorical, rng, time)
-            for i in range(n)
-        }
-        columns = {"id": PrimaryKey()}
         order = rng.permutation(n)
         observed = rng.integers(1, n + 1)
         slots = self.slots(order[:observed], dims, categorical, rng)
         slots += self.slots(order[observed:], dims, categorical, rng)
         wide = [i for i in range(n) if not categorical[i] and dims[i] > 1]
+        sources = self.sources(width, slots, wide, rng)
+        _bound(dims, parents, ops, categorical, np.bincount(sources[sources >= 0], minlength=n))
+        nodes = {
+            f"n{i}": self.node(parents[i], ops[i], dims, i, categorical, rng, time)
+            for i in range(n)
+        }
+        columns = {"id": PrimaryKey()}
         feedback: dict[str, str] = {}
         allowed = self.column_missing_share.high > 0
         sparse = (
@@ -762,15 +786,8 @@ class TablePrior:
             scarce = self.cut(nodes, indicator, 1.0 - SPARSE_OBSERVED.draw(rng))
         count, own = MISSING_BLOCKS.draw(rng), OWN_VALUE_SHARE.draw(rng)
         read = {parent for node in nodes.values() for parent in node.parents}
-        irrelevant, taken = self.column_irrelevant_share.draw(rng), 0
-        for c in range(width):
-            unread = rng.random() < irrelevant
-            if unread:
-                i = -1
-            elif taken < len(slots):
-                i, taken = slots[taken], taken + 1
-            else:
-                i = wide[rng.integers(len(wide))]
+        for c, i in enumerate(sources):
+            unread = i < 0
             missing: float | str = 0.0
             owned = None
             if sparse and not unread and rng.random() < sparse:
@@ -1191,6 +1208,21 @@ class TablePrior:
         dimension of a numeric node. Columns take these in turn, each its own."""
         slots = [int(i) for i in nodes for _ in range(1 if categorical[i] else dims[i])]
         return [slots[k] for k in rng.permutation(len(slots))]
+
+    def sources(
+        self, width: int, slots: list[int], wide: list[int], rng: np.random.Generator
+    ) -> np.ndarray:
+        """The node each column reads, -1 for an irrelevant one: slots in turn, then wide nodes."""
+        irrelevant, taken, sources = self.column_irrelevant_share.draw(rng), 0, []
+        for _ in range(width):
+            if rng.random() < irrelevant:
+                sources.append(-1)
+            elif taken < len(slots):
+                sources.append(slots[taken])
+                taken += 1
+            else:
+                sources.append(wide[rng.integers(len(wide))])
+        return np.array(sources, dtype=int)
 
     def column(
         self,
