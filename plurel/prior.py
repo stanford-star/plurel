@@ -551,15 +551,14 @@ class TablePrior:
         column_coded_share: Share of the binned columns, the `group` column among them, recorded
             as numbers: distinct integer codes in random order, up to a hundred times as spread as
             the categories.
-        column_missing_rate: Missing rate of a column, or of a block of columns, that has
-            missingness.
+        column_missing_rate: Missing rate of a column that has missingness, up to mostly empty.
         column_missing_share: Share of the columns that have missingness; past 0 it puts mass on
             tables with none. One table in twenty is sparse instead, unless missingness is off:
             half to four fifths of its columns are one block observed in 1% to 10% of the rows.
         column_missing_structured_share: Share of those columns that join one of one to three
-            blocks instead of going missing at random: a block's columns are all blank on the
-            same rows, where an indicator node reading a drawn node is highest, at the rate its
-            first column drew. Up to half of the blocks, a share drawn per table, go missing by
+            blocks instead of going missing at random: each column of a block is blank where an
+            indicator node reading a drawn node is highest, at its own rate, so the blank rows of a
+            block's columns nest. Up to half of the blocks, a share drawn per table, go missing by
             their first column's own value instead: the indicator reads that column's latent along
             a drawn direction, so the block is blank where the column is high or low.
         column_derived_share: Share of the numeric columns, copies included and irrelevant ones
@@ -673,7 +672,7 @@ class TablePrior:
     column_binned_share: Range = Range(-0.4, 1.1)
     column_bin_count: Range = LogIntegersRange(2, 50)
     column_coded_share: Range = Range(0.0, 1.0)
-    column_missing_rate: Range = LogRange(0.01, 0.5)
+    column_missing_rate: Range = LogRange(0.01, 0.95)
     column_missing_share: Range = Range(-5.0, 0.6)
     column_missing_structured_share: Range = Range(0.3, 1.0)
     column_derived_share: Range = Range(-0.3, 0.6)
@@ -753,9 +752,8 @@ class TablePrior:
         )
         blocks: dict[int, str] = {}
         if sparse:
-            blocks[-1] = self.block(
-                nodes, self.driver(dims, rng), 1.0 - SPARSE_OBSERVED.draw(rng), rng
-            )
+            indicator = self.indicator(nodes, self.driver(dims, rng), rng)
+            scarce = self.cut(nodes, indicator, 1.0 - SPARSE_OBSERVED.draw(rng))
         count, own = MISSING_BLOCKS.draw(rng), OWN_VALUE_SHARE.draw(rng)
         read = {parent for node in nodes.values() for parent in node.parents}
         irrelevant, taken = self.column_irrelevant_share.draw(rng), 0
@@ -770,7 +768,7 @@ class TablePrior:
             missing: float | str = 0.0
             owned = None
             if sparse and not unread and rng.random() < sparse:
-                missing = blocks[-1]
+                missing = scarce
             elif rng.random() < self.column_missing_share.draw(rng):
                 missing = self.column_missing_rate.draw(rng)
                 if not unread and rng.random() < self.column_missing_structured_share.draw(rng):
@@ -778,8 +776,9 @@ class TablePrior:
                     if j not in blocks and rng.random() < own:
                         owned = j
                     elif j not in blocks:
-                        blocks[j] = self.block(nodes, self.driver(dims, rng), missing, rng)
-                    missing = blocks.get(j, missing)
+                        blocks[j] = self.indicator(nodes, self.driver(dims, rng), rng)
+                    if j in blocks:
+                        missing = self.cut(nodes, blocks[j], missing)
             if unread:
                 root = Node(noise=self.root_noise.draw(rng), standardize=True)
                 columns[f"col{c}"] = self.coded(self.observe(root, missing, rng), rng)
@@ -788,8 +787,8 @@ class TablePrior:
             column = self.column(i, dims[i], categorical[i], missing, gains, rng)
             if owned is not None:
                 edge = MatrixEdge(f"col{c}", rng.normal(size=(column.node.dim, 1)))
-                blocks[owned] = self.block(nodes, edge, missing, rng)
-                column = replace(column, missing=blocks[owned])
+                blocks[owned] = self.indicator(nodes, edge, rng)
+                column = replace(column, missing=self.cut(nodes, blocks[owned], missing))
             mode = str(rng.choice(FEEDBACK_MODES))
             fed = f"n{i}" in feedback or f"n{i}" not in read
             if column.probabilities is not None and not fed and mode != "identity":
@@ -1089,15 +1088,19 @@ class TablePrior:
         p = int(rng.integers(len(dims)))
         return self.edge(f"n{p}", dims[p], 1, False, rng)
 
-    def block(
-        self, nodes: dict[str, Node], edge: Edge, rate: float, rng: np.random.Generator
-    ) -> str:
-        """Add an indicator `m{k}` reading `edge` plus noise and a two-class `mb{k}` of its top `rate`."""
-        k = sum(name[:2] == "mb" for name in nodes)
+    def indicator(self, nodes: dict[str, Node], edge: Edge, rng: np.random.Generator) -> str:
+        """Add a missingness indicator `m{k}` reading `edge` plus noise; returns its name."""
+        k = sum(name[0] == "m" and name[1:].isdigit() for name in nodes)
         noise = Affine(self.node_noise_shapes.draw(rng), scale=self.node_noise_std.draw(rng))
         nodes[f"m{k}"] = Node(edge, noise=noise, standardize=True)
-        cut = QuantileEdge(f"m{k}", (1.0 - rate, rate), np.eye(2))
-        nodes[f"mb{k}"] = Node(cut, noise=None, onehot=True)
+        return f"m{k}"
+
+    @staticmethod
+    def cut(nodes: dict[str, Node], indicator: str, rate: float) -> str:
+        """Add a two-class `mb{k}` of the top `rate` of `indicator`; returns its name."""
+        k = sum(name[:2] == "mb" for name in nodes)
+        edge = QuantileEdge(indicator, (1.0 - rate, rate), np.eye(2))
+        nodes[f"mb{k}"] = Node(edge, noise=None, onehot=True)
         return f"mb{k}"
 
     def calendar(self, season: Seasonal | None, rng: np.random.Generator) -> Calendar:

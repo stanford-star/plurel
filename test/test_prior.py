@@ -109,6 +109,15 @@ def observed(scm, column):
     return 1.0 - column.missing
 
 
+def scarce(scm):
+    """The largest group of a prior table's columns blank on the same rows in 90% or more."""
+    groups: dict[str, list[str]] = {}
+    for name, column in scm.columns.items():
+        if isinstance(column.missing, str) and observed(scm, column) <= 0.1:
+            groups.setdefault(column.missing, []).append(name)
+    return max(groups.values(), key=len, default=[])
+
+
 def by_own_value(scm, column):
     """Whether a prior table's column is blank in a block whose indicator reads a column."""
     if not isinstance(column.missing, str):
@@ -363,35 +372,36 @@ def test_table_prior_caps_concat_widths():
         scm.sample(50, seed=seed)
 
 
-def test_missing_blocks_blank_their_columns_where_their_indicator_is_highest():
+def test_missing_blocks_blank_each_column_where_their_indicator_is_highest_at_its_own_rate():
     always = Range(1.0, 1.0)
     prior = TablePrior(column_missing_share=always, column_missing_structured_share=always)
-    sizes, counts, owned = [], set(), 0
+    sizes, counts, rates, owned = [], set(), [], 0
     for seed in range(20):
         scm = prior.realize(seed)
         frame, latents = scm.sample_with_latents(2000, seed=seed)
         blocks: dict[str, list[str]] = {}
         for name, column in scm.columns.items():
             if column.kind != "key" and name not in GROUPS and column.node.parents:
-                blocks.setdefault(column.missing, []).append(name)
+                assert isinstance(column.missing, str)
+                blocks.setdefault(scm.nodes[column.missing].parents[0], []).append(name)
         sparse = any(observed(scm, column) <= 0.1 for column in scm.columns.values())
-        assert all(isinstance(block, str) for block in blocks) and len(blocks) <= 3 + sparse
+        assert len(blocks) <= 3 + sparse
         masks = {block: frame[names[0]].isna().to_numpy() for block, names in blocks.items()}
         assert len({mask.tobytes() for mask in masks.values()}) == len(masks)
         counts.add(len(blocks))
-        for block, names in blocks.items():
-            indicator = scm.nodes[block].parents[0]
+        for indicator, names in blocks.items():
             assert scm.nodes[indicator].dim == 1 and len(scm.nodes[indicator].parents) == 1
             if by_own_value(scm, scm.columns[names[0]]):
                 assert scm.nodes[indicator].parents[0] == names[0]
                 owned += 1
-            blank = frame[names].isna().to_numpy()
-            assert (blank == blank[:, :1]).all()
             score = latents[indicator][:, 0]
-            assert score[blank[:, 0]].min() >= score[~blank[:, 0]].max()
-            assert abs(blank[:, 0].mean() - (1.0 - observed(scm, scm.columns[names[0]]))) < 0.01
+            for name in names:
+                blank = frame[name].isna().to_numpy()
+                assert score[blank].min() >= score[~blank].max()
+                assert abs(blank.mean() - (1.0 - observed(scm, scm.columns[name]))) < 0.01
             sizes.append(len(names))
-    assert max(sizes) > 5 and {1, 2, 3} <= counts and owned > 2
+            rates.append(len({observed(scm, scm.columns[name]) for name in names}))
+    assert max(sizes) > 5 and {1, 2, 3} <= counts and owned > 2 and max(rates) > 2
 
 
 def test_columns_of_a_prior_table_read_distinct_slots():
@@ -1074,12 +1084,11 @@ def test_sparse_tables_coarse_high_cardinality_and_rare_event_columns_appear():
     assert sparse >= 3 and sparse_columns >= 6 and coarse > 50 and wide > 15
     assert binary > 1000 and rare > 18
     assert abs(np.mean(tops) - np.mean(targets)) < 0.002
-    scm = next(
-        scm
+    scm, sparse_names = next(
+        (scm, names)
         for scm in map(TablePrior().realize, range(200))
-        if any(observed(scm, column) <= 0.1 for column in scm.columns.values())
+        if len(names := scarce(scm)) > 2
     )
-    sparse_names = [name for name, c in scm.columns.items() if observed(scm, c) <= 0.1]
     seen = scm.sample(2000, seed=0)[sparse_names].notna()
     assert seen.mean().max() <= 0.1 and (seen.eq(seen.iloc[:, 0], axis=0)).all().all()
     coarse_only = TablePrior(
