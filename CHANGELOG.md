@@ -9,6 +9,21 @@ here.
 
 PluRel v2 is under active development toward a v2-alpha release.
 
+- **Moves draws** of `SchemaPrior`: event tables follow each entity's own past.
+  - New link `BurstLink(child, parent, strength, excitation, memory, on_share, switching,
+    periods, popularity, inactive, created)`: the rows, in the order of their times, are the
+    events of one self-exciting (Hawkes) process per parent. A row repeats the parent of a recent
+    row, `excitation` offspring per row decaying over `memory` rows, or else picks a parent that
+    is on, by its rate node and popularity; each parent switches on and off over spans of rows,
+    and with `created` no row picks a parent created after it.
+  - New tail `History(key, node, decay)`: a node reads `node` at the rows before it in time that
+    point at the same parent, the latest plus `decay` times the one before and so on, zero for a
+    parent's first row. It is a cause in declared tables too.
+  - New knob `link_burst_share` (0.5 to 1): that share of the keys of event tables whose parent
+    has a free root use a `BurstLink` whose rate node reads that root, before affinity is drawn.
+  - While `gather_count` allows gathers, every key of an event table shifts a fifth to four
+    fifths of its summing nodes by a hidden effect per parent, and makes the table's free numeric
+    roots AR(1) over the parent's earlier rows, a shock plus its decayed `History`.
 - **Moves draws** of `TablePrior` with a time column and of `SchemaPrior`: event tables are
   seasonal in calendar time. Each table with a time column, when time series are on, draws one
   season: cycles at a random subset of a day, a week, a month and a year, each with one to

@@ -3,6 +3,7 @@ from dataclasses import dataclass, field, replace
 from functools import reduce
 
 import numpy as np
+from scipy.signal import lfilter
 from scipy.special import ndtri
 from scipy.stats import rankdata
 
@@ -682,3 +683,38 @@ class Summary:
             raise ValueError("fill is a finite value for mean, max or min only")
         if isinstance(self.node, Recorded) and self.node.fill is not None:
             raise ValueError("a summary skips blanks: give the summary its fill, not the column")
+
+
+@dataclass(frozen=True)
+class History:
+    """Tail of an edge reading, per row, the rows of its own table at strictly earlier times that
+    point at the same parent through `key`: `node`'s value at the latest of them, plus `decay`
+    times its value at the one before, and so on; zero for a row with none or with no parent.
+    Earlier rows that share a time count in the order of the rows."""
+
+    key: str
+    node: str
+    decay: float = 0.0
+
+    def __post_init__(self) -> None:
+        if not isinstance(self.node, str):
+            raise ValueError("a history reads a node of its own table by name")
+        if not 0.0 <= self.decay < 1.0:
+            raise ValueError("decay must be in [0, 1)")
+
+    def gather(self, values: np.ndarray, parents: np.ndarray, times: np.ndarray) -> np.ndarray:
+        """The decayed sum per row over the earlier rows of its parent, given each row's values,
+        parent row (-1 for none) and time."""
+        order = np.lexsort((times, parents))
+        p, t, x = parents[order], times[order], values[order]
+        index = np.arange(len(p))
+        new = np.r_[True, p[1:] != p[:-1]]
+        start = np.maximum.accumulate(np.where(new, index, 0))
+        run = np.maximum.accumulate(np.where(new | np.r_[True, t[1:] != t[:-1]], index, 0))
+        summed = lfilter([1.0], [1.0, -self.decay], x, axis=0)
+        carried = np.where((start > 0)[:, None], summed[start - 1], 0.0)
+        summed -= self.decay ** (index - start + 1.0)[:, None] * carried
+        earlier = (run > start) & (p >= 0)
+        out = np.zeros_like(values, dtype=float)
+        out[order[earlier]] = summed[run[earlier] - 1]
+        return out

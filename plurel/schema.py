@@ -23,6 +23,7 @@ from plurel.fit import fitted
 from plurel.graph import (
     Edge,
     Foreign,
+    History,
     LevelEdge,
     LinearEdge,
     Node,
@@ -199,7 +200,7 @@ class Table:
         for vertex in order:
             node = self.nodes.get(vertex)
             keyed = node is not None and any(
-                isinstance(e.parent, Foreign | Summary) for e in node.edges
+                isinstance(e.parent, Foreign | Summary | History) for e in node.edges
             )
             if keyed or self.crossing.intersection(graph.get(vertex, ())):
                 self.crossing.add(vertex)
@@ -492,6 +493,12 @@ class Schema:
                         f"{column!r} of {table!r} needs nodes {fk.link.child!r} of {table!r} and"
                         f" {fk.link.parent!r} of {fk.parent!r}, equally wide"
                     )
+            if (created := getattr(fk.link, "created", None)) is not None:
+                if getattr(self.tables[fk.parent].nodes.get(created), "dim", None) != 1:
+                    raise ValueError(
+                        f"{column!r} of {table!r} reads creation times from {created!r}, no"
+                        f" one-dimensional node of {fk.parent!r}"
+                    )
         self.keys = keys
         self.eventful = {t for t, scm in self.tables.items() if scm.time_column is not None}
         for (table, column), fk in keys.items():
@@ -562,6 +569,8 @@ class Schema:
         reads += [self.matched_vertex(table, column) for column in fk.together]
         if isinstance(fk.link, NodeLink):
             reads += [(table, fk.link.child), (fk.parent, fk.link.parent)]
+        if (created := getattr(fk.link, "created", None)) is not None:
+            reads.append((fk.parent, created))
         if (table, column) in self.choosers:
             node, edges = self.choosers[table, column]
             reads += [(fk.parent, parent) for parent in node.parents]
@@ -581,6 +590,9 @@ class Schema:
                 out.append((origin, read))
             if isinstance(edge.parent, Foreign):
                 out.append((table, Linked(edge.parent.key)))
+            elif isinstance(edge.parent, History):
+                time = Recorded(self.tables[table].time_column)
+                out += [(table, Linked(edge.parent.key)), (table, time)]
             elif isinstance(edge.parent, Summary):
                 out.append((edge.parent.table, Linked(edge.parent.key)))
         return tuple(out)
@@ -609,7 +621,7 @@ class Schema:
     def bound(self, table: str, edge: Edge) -> Edge:
         """A crossing edge lined up with the column it reads; a record is a number to weigh."""
         origin, read = self.source(table, edge.parent)
-        if read is None or isinstance(read, Recorded):
+        if read is None or isinstance(read, Recorded) or isinstance(edge.parent, History):
             return edge
         read = read if isinstance(edge.parent, Summary) else read.removesuffix(CODE)
         return bind(edge, self.tables[origin].table.get(read))
@@ -631,8 +643,13 @@ class Schema:
             if tail.table in self.eventful:
                 raise ValueError(f"a summary of {tail.table!r} would read later events")
             origin, read = tail.table, tail.node
+        elif isinstance(tail, History):
+            self.key(table, tail.key)
+            if table not in self.eventful:
+                raise ValueError(f"a history orders rows by time, and {table!r} has no time column")
+            origin, read = table, tail.node
         else:
-            raise ValueError(f"{tail!r} is not a Foreign, a Summary or a Recorded")
+            raise ValueError(f"{tail!r} is not a Foreign, a Summary, a History or a Recorded")
         if isinstance(read, Recorded):
             self.tables[origin].check_recorded(read.column, f"a cause of {table!r} across a key")
             return origin, read.vertex

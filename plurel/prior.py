@@ -39,6 +39,7 @@ from plurel.graph import (
     Foreign,
     ForestEdge,
     FourierEdge,
+    History,
     LinearEdge,
     LookupEdge,
     MatrixEdge,
@@ -65,7 +66,7 @@ from plurel.layouts import (
     ReverseRandomTree,
     WattsStrogatz,
 )
-from plurel.links import AffinityLink, HSBMLink, Link, RandomLink, TreeLink
+from plurel.links import AffinityLink, BurstLink, HSBMLink, Link, RandomLink, TreeLink
 from plurel.random import (
     Choices,
     IntegersRange,
@@ -131,6 +132,13 @@ FITTED_DEPTH = IntegersRange(2, 9)
 FITTED_TREES = LogIntegersRange(1, 16)
 FITTED_TARGETS = ("matrix", "mlp", "gp", "quadratic")
 NODE_SCALE = LogRange(0.1, 10.0)
+BURST_STRENGTH = LogRange(0.3, 1.5)
+BURST_EXCITATION = Range(0.0, 0.9)
+BURST_MEMORY = LogRange(1.0, 1000.0)
+BURST_ON_SHARE = Range(0.3, 1.0)
+BURST_SWITCHING = LogRange(0.03, 1.0)
+ENTITY_EFFECT = LogRange(1.0, 4.0)
+AUTOREGRESSIVE_DECAY = Range(0.5, 0.99)
 POSITIVE = (
     Affine(LogNormal(), loc=1.0),
     Affine(Poisson(3.0), loc=1.0),
@@ -965,6 +973,10 @@ class SchemaPrior:
     static children into their static parents: a parent row summarizing later events would
     leak the future.
 
+    Event tables follow each entity: keys may time their rows per parent with a `BurstLink`, and
+    each key to a parent gives the rows an effect per parent and makes some of their roots AR(1)
+    processes over the parent's earlier rows, read through a `History`.
+
     Attributes:
         table_count: Tables in the database.
         table_layouts: DAG generator for the table graph.
@@ -984,12 +996,19 @@ class SchemaPrior:
             reading the child's root and one reading the parent's, with the HSBM link's popularity
             and inactive share. Those roots then read nothing across keys.
         link_affinity_strength: Strength of an affinity link.
+        link_burst_share: Share of the keys of event tables whose parent has a free root that time
+            the rows per parent with a burst link, before affinity is drawn: a node reading that
+            root sets each parent's rate, and its rows come in bursts, 0 to 0.9 offspring per row
+            over 1 to 1,000 rows, and on and off spans, on a third to all of the time.
         fk_nullable_share: Share of the foreign keys that have null values.
         fk_nullable_rate: Null rate of a nullable foreign key.
         fk_duplicate_share: Share of the references that carry a second foreign key as well.
         self_reference_share: Share of the static tables that get a self-referential tree key.
         self_reference_root_share: Share of roots in a self-referential tree.
-        gather_count: Parent nodes gathered into the child per foreign key.
+        gather_count: Parent nodes gathered into the child per foreign key. While positive, every
+            key of an event table also shifts a fifth to four fifths of its summing nodes by a
+            hidden effect per parent, of 1 to 4 standard deviations, and makes its free numeric
+            roots AR(1) over each parent's earlier rows, decaying by 0.5 to 0.99 per row.
         aggregate_share: Share of the keys between static tables that feed summaries of the
             child into the parent.
         aggregate_count: Child node summaries fed into the parent per such key.
@@ -1020,6 +1039,7 @@ class SchemaPrior:
     link_random_share: Range = Range(0.0, 0.4)
     link_affinity_share: Range = Range(0.3, 1.0)
     link_affinity_strength: Range = LogRange(1.0, 4.0)
+    link_burst_share: Range = Range(0.5, 1.0)
     fk_nullable_share: Range = Range(0.0, 0.6)
     fk_nullable_rate: Range = Range(0.01, 0.3)
     fk_duplicate_share: Range = Range(0.0, 0.3)
@@ -1062,6 +1082,14 @@ class SchemaPrior:
         for name in names:
             for column, fk in keys[name].items():
                 pair = anchors[name], anchors[fk.parent]
+                timed = name not in static and pair[1] is not None
+                if timed and rng.random() < self.link_burst_share.draw(rng):
+                    rate = f"r_{name}_{column}"
+                    tables[fk.parent] = self.rate(
+                        tables[fk.parent], priors[fk.parent], rate, pair[1], rng
+                    )
+                    keys[name][column] = replace(fk, link=self.burst(rate, rng))
+                    continue
                 if None in pair or rng.random() >= self.link_affinity_share.draw(rng):
                     continue
                 width = priors[name].node_width.draw(rng)
@@ -1099,6 +1127,12 @@ class SchemaPrior:
             count = self.gather_count.draw(rng)
             free = [n for n in _readers(child) if n not in guarded[name]]
             _wire(child, priors[name], crossings[name], tails, count, rng, free)
+        for name, column, fk in joined:
+            if name not in static and self.gather_count.high > 0:
+                tables[fk.parent] = self.entity(tables, name, column, fk, crossings, guarded, rng)
+                tables[name] = self.autoregress(
+                    tables[name], column, crossings[name], guarded[name], rng
+                )
         for name in names:
             if name in static and rng.random() < self.self_reference_share.draw(rng):
                 link = TreeLink(self.self_reference_root_share.draw(rng))
@@ -1170,6 +1204,76 @@ class SchemaPrior:
             else 0.0
         )
         return ForeignKey(parent, self.link(rng), nullable=nullable, fill=0.0)
+
+    def entity(
+        self,
+        tables: dict[str, Table],
+        name: str,
+        column: str,
+        fk: ForeignKey,
+        crossings: dict[str, dict[str, tuple[Edge, ...]]],
+        guarded: dict[str, set[str]],
+        rng: np.random.Generator,
+    ) -> Table:
+        """The parent table with a hidden root holding each parent's effect on the event table
+        `name`, which a drawn share of its summing nodes, through `column`, are shifted by."""
+        effect, scm = f"u_{name}_{column}", tables[name]
+        summing = [n for n in _summing(scm.nodes) if n not in guarded[name]]
+        reach, size = GROUP_REACH.draw(rng), ENTITY_EFFECT.draw(rng)
+        for node in [n for n in summing if rng.random() < reach]:
+            shift = MatrixEdge(
+                Foreign(column, effect), rng.normal(0.0, size, (1, scm.nodes[node].dim))
+            )
+            crossings[name][node] = crossings[name].get(node, ()) + (shift,)
+        parent = tables[fk.parent]
+        return parent.like({**parent.table, effect: Node(dim=1)})
+
+    def autoregress(
+        self,
+        scm: Table,
+        column: str,
+        crossings: dict[str, tuple[Edge, ...]],
+        guarded: set[str],
+        rng: np.random.Generator,
+    ) -> Table:
+        """The event table with its free numeric roots made AR(1) processes over the rows of each
+        parent of `column`: each holds its shock plus its decayed `History` through every key it
+        is drawn for, so it carries over from each parent's earlier rows."""
+        for root in _readers(scm):
+            node, shock = scm.nodes[root], f"e_{root}"
+            free = not node.parents and root not in guarded and not node.onehot
+            if shock not in scm.nodes and not (free and not isinstance(node.noise, TimeSeries)):
+                continue
+            if shock not in scm.nodes:
+                read = replace(node, edges=(ReadEdge(shock, dim=node.dim),), noise=None)
+                scm = scm.like(
+                    {**scm.table, shock: replace(node, gains=None, scale=1.0), root: read}
+                )
+            decay = AUTOREGRESSIVE_DECAY.draw(rng)
+            carried = LinearEdge(History(column, shock, decay), decay, dim=node.dim)
+            crossings[root] = crossings.get(root, ()) + (carried,)
+        return scm
+
+    def rate(
+        self, scm: Table, prior: TablePrior, name: str, anchor: str, rng: np.random.Generator
+    ) -> Table:
+        """The table with a node `name` reading its root `anchor`: each row's rate in a burst link."""
+        edge = prior.edge(anchor, scm.nodes[anchor].dim, 1, False, rng)
+        return scm.like({**scm.table, name: Node(edge, noise=None, standardize=True)})
+
+    def burst(self, rate: str, rng: np.random.Generator) -> BurstLink:
+        """A burst link timing an event table's rows per parent by the parent's node `rate`."""
+        return BurstLink(
+            "time",
+            rate,
+            BURST_STRENGTH.draw(rng),
+            BURST_EXCITATION.draw(rng),
+            BURST_MEMORY.draw(rng),
+            BURST_ON_SHARE.draw(rng),
+            BURST_SWITCHING.draw(rng),
+            popularity=self.link_popularity.draw(rng),
+            inactive=self.link_inactive_share.draw(rng),
+        )
 
     def affinity(self, child: str, parent: str, rng: np.random.Generator) -> AffinityLink:
         return AffinityLink(

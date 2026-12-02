@@ -11,6 +11,7 @@ from plurel.graph import (
     TRANSFORM_NAMES,
     ForestEdge,
     FourierEdge,
+    History,
     LinearEdge,
     LookupEdge,
     MatrixEdge,
@@ -357,3 +358,17 @@ def test_cluster_product_and_p_norm_nearest_edges_match_their_formulas(latents, 
     ):
         with pytest.raises(ValueError):
             bad()
+
+
+def test_a_history_skips_rows_of_the_same_time_and_rows_without_a_parent():
+    rng = np.random.default_rng(0)
+    parents, times = rng.integers(-1, 12, 400), rng.integers(0, 30, 400).astype(float)
+    values = rng.normal(size=(400, 2))
+    for decay in (0.0, 0.6, 0.95):
+        expected = np.zeros_like(values)
+        for row in np.flatnonzero(parents >= 0):
+            earlier = np.flatnonzero((parents == parents[row]) & (times < times[row]))
+            earlier = earlier[np.lexsort((earlier, times[earlier]))][::-1]
+            expected[row] = (decay ** np.arange(len(earlier)))[:, None].T @ values[earlier]
+        got = History("k", "x", decay).gather(values, parents, times)
+        np.testing.assert_allclose(got, expected, atol=1e-12)

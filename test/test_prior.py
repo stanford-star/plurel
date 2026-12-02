@@ -27,6 +27,7 @@ from plurel.graph import (
     Foreign,
     ForestEdge,
     FourierEdge,
+    History,
     LinearEdge,
     LookupEdge,
     MatrixEdge,
@@ -44,7 +45,7 @@ from plurel.graph import (
     level_edges,
 )
 from plurel.io import create_database
-from plurel.links import AffinityLink, TreeLink
+from plurel.links import AffinityLink, BurstLink, TreeLink
 from plurel.prior import (
     Choices,
     IntegersRange,
@@ -420,6 +421,16 @@ def summarized(schema, table):
     return tainted
 
 
+def ancestors(scm, name):
+    """The nodes a node reads within its table, directly or through others."""
+    found, stack = set(), list(scm.nodes[name].parents)
+    while stack:
+        if (node := stack.pop()) not in found:
+            found.add(node)
+            stack += scm.nodes[node].parents
+    return found
+
+
 def test_schema_prior_realizes_databases_that_influence_each_other_both_ways():
     prior = SchemaPrior(**SMALL)
     seen = set()
@@ -447,6 +458,11 @@ def test_schema_prior_realizes_databases_that_influence_each_other_both_ways():
             if fk.table != fk.parent and schema.tables[fk.table].time_column is None:
                 seen.add("aggregate" if (fk.table, fk.column) in summarized_keys else "silent key")
         for (table, column), fk in schema.keys.items():
+            if isinstance(fk.link, BurstLink):
+                seen.add("burst")
+                assert fk.link.child == schema.tables[table].time_column == "time"
+                rate = schema.tables[fk.parent].nodes[fk.link.parent]
+                assert rate.dim == 1 and not schema.tables[fk.parent].nodes[rate.parents[0]].parents
             if isinstance(fk.link, AffinityLink):
                 seen.add("affinity")
                 for side, node in ((table, fk.link.child), (fk.parent, fk.link.parent)):
@@ -470,6 +486,13 @@ def test_schema_prior_realizes_databases_that_influence_each_other_both_ways():
                     assert (tail.fill is None) == (tail.how in ("count", "sum"))
                     if schema.tables[tail.table].nodes[tail.node].dim > 1:
                         seen.add("wide aggregate")
+                elif isinstance(tail, History):
+                    seen.add("history")
+                    assert scm.time_column is not None and scm.nodes[name].parents
+                    assert not scm.nodes[tail.node].parents and tail.node in ancestors(scm, name)
+                    keys = {e.parent.key for e in edges if isinstance(e.parent, History)}
+                    if len(keys) > 1:
+                        seen.add("history over two keys")
                 else:
                     seen.add("gather")
                     fk = schema.keys[table, tail.key]
@@ -492,6 +515,9 @@ def test_schema_prior_realizes_databases_that_influence_each_other_both_ways():
         "wide aggregate",
         "affinity",
         "timed affinity",
+        "burst",
+        "history",
+        "history over two keys",
     }
 
 
@@ -504,11 +530,13 @@ def test_schema_prior_knobs_switch_cross_table_structure_off():
         fk_nullable_share=Range(0.0, 0.0),
         fk_duplicate_share=Range(0.0, 0.0),
         link_affinity_share=Range(0.0, 0.0),
+        link_burst_share=Range(0.0, 0.0),
     )
     for seed in range(8):
         schema = quiet.realize(seed)
         assert not schema.crossings
-        assert not any(isinstance(fk.link, AffinityLink) for fk in schema.keys.values())
+        links = [type(fk.link) for fk in schema.keys.values()]
+        assert AffinityLink not in links and BurstLink not in links
         assert len({(fk.table, fk.parent) for fk in bound(schema)}) == len(bound(schema))
         assert all(fk.nullable == 0.0 for fk in bound(schema))
         assert all(fk.table != fk.parent for fk in bound(schema))

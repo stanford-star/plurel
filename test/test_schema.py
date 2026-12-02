@@ -8,11 +8,14 @@ from plurel import (
     Exponential,
     ForeignKey,
     Gumbel,
+    Hidden,
     LogNormal,
     Normal,
+    Numeric,
     PrimaryKey,
     Schema,
     Table,
+    Timestamp,
     Uniform,
 )
 from plurel.columns import DEFAULT_CALENDAR, Column
@@ -21,6 +24,7 @@ from plurel.graph import (
     AGGREGATES,
     Edge,
     Foreign,
+    History,
     LinearEdge,
     MatrixEdge,
     NearestEdge,
@@ -30,7 +34,7 @@ from plurel.graph import (
     Summary,
     standardize,
 )
-from plurel.links import AffinityLink, HSBMLink, RandomLink, TreeLink
+from plurel.links import AffinityLink, BurstLink, HSBMLink, RandomLink, TreeLink
 
 N = 300
 
@@ -716,3 +720,69 @@ def test_the_short_forms_mean_the_same_tables():
         for edges in (edge, (edge,))
     )
     pd.testing.assert_frame_equal(one["c"], tupled["c"])
+
+
+def test_a_history_reads_the_earlier_rows_of_the_same_parent_in_time():
+    def orders(spend, **when):
+        return {
+            "customer_id": ForeignKey("customers", link=BurstLink("when", "rate", excitation=0.6)),
+            "when": Timestamp("2020-01-01", "2021-01-01", **when),
+            "shock": Hidden(),
+            "spend": spend,
+        }
+
+    customers = Table({"id": PrimaryKey(), "rate": Hidden()})
+    spend = Numeric(causes={"shock": 1.0, History("customer_id", "shock", 0.8): 1.0}, noise=0)
+    schema = Schema({"customers": customers, "orders": Table(orders(spend), time_column="when")})
+    assert "earlier shock by customer_id (decay 0.8)" in schema.explain()
+    frames, latents = schema.sample_with_latents({"customers": 40, "orders": 600}, seed=0)
+    frame, shock = frames["orders"], latents["orders"]["shock"][:, 0]
+    assert not frame["when"].is_monotonic_increasing
+    expected = shock.copy()
+    for _, rows in frame.groupby("customer_id"):
+        earlier = 0.0
+        for row in rows.sort_values("when").index:
+            expected[row] += earlier
+            earlier = shock[row] + 0.8 * earlier
+    np.testing.assert_allclose(latents["orders"]["spend"][:, 0], expected)
+    loop = Numeric(causes={History("customer_id", "spend"): 1.0})
+    for tables, error in (
+        ({"orders": Table(orders(spend))}, "no time column"),
+        ({"orders": Table(orders(loop), time_column="when")}, "acyclic"),
+    ):
+        with pytest.raises(ValueError, match=error):
+            Schema({"customers": customers, **tables})
+    wrong = Numeric(causes={History("buyer_id", "shock"): 1.0})
+    with pytest.raises(ValueError, match="no key column 'buyer_id'"):
+        Schema({"customers": customers, "orders": Table(orders(wrong), time_column="when")})
+    blank = Table(orders(spend, missing=0.1), time_column="when")
+    with pytest.raises(ValueError, match="needs every row's 'when'"):
+        Schema({"customers": customers, "orders": blank}).sample(
+            {"customers": 40, "orders": 600}, seed=0
+        )
+    with pytest.raises(ValueError, match="decay"):
+        History("customer_id", "shock", 1.0)
+
+
+def test_a_burst_key_never_picks_a_parent_created_after_the_row():
+    customers = Table(
+        {
+            "id": PrimaryKey(),
+            "rate": Node(),
+            "joined": Column(Node(noise=DEFAULT_CALENDAR), "timestamp"),
+        }
+    )
+    later = replace(DEFAULT_CALENDAR, start=pd.Timestamp("2010-01-01"))
+    orders = Table({"when": Column(Node(noise=later), "timestamp")}, time_column="when")
+    key = ForeignKey("customers", BurstLink("when", "rate", created="joined"))
+    schema = wired({"customers": customers, "orders": orders}, (("orders", "customer_id", key),))
+    frames = schema.sample({"customers": 100, "orders": 2000}, seed=0)
+    picked = frames["orders"]["customer_id"].to_numpy()
+    assert (
+        frames["orders"]["when"].to_numpy() >= frames["customers"]["joined"].to_numpy()[picked]
+    ).all()
+    assert frames["customers"]["joined"].rank().to_numpy()[picked].mean() < 45
+    for created in ("nothing", "id"):
+        bad = ForeignKey("customers", BurstLink("when", "rate", created=created))
+        with pytest.raises(ValueError, match="creation times"):
+            wired({"customers": customers, "orders": orders}, (("orders", "customer_id", bad),))

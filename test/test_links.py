@@ -3,7 +3,16 @@ import pytest
 
 import plurel.links as links
 from plurel.distributions import Pareto, Uniform
-from plurel.links import AffinityLink, HSBMLink, Link, NodeLink, RandomLink, TreeLink, clusters
+from plurel.links import (
+    AffinityLink,
+    BurstLink,
+    HSBMLink,
+    Link,
+    NodeLink,
+    RandomLink,
+    TreeLink,
+    clusters,
+)
 
 EXAMPLES = {
     "random": RandomLink(),
@@ -239,3 +248,65 @@ def test_affinity_links_attach_children_to_compatible_parents(monkeypatch):
         AffinityLink("a", "b").between(child, parent[:, :2], rng)
     with pytest.raises(ValueError, match="no parent rows"):
         AffinityLink("a", "b").between(child, parent[:0], rng)
+
+
+def test_burst_links_time_each_parents_rows_in_bursts_and_spans():
+    rng = np.random.default_rng(0)
+    times = np.sort(rng.uniform(0.0, 1e6, 20000))[:, None]
+    rates = rng.normal(size=(400, 1))
+
+    def variation(picks):
+        gaps = np.concatenate([np.diff(times[picks == p, 0]) for p in range(400)])
+        return gaps.std() / gaps.mean()
+
+    plain = BurstLink("t", "r", strength=0.0, excitation=0.0)
+    picks = plain.between(times, rates, np.random.default_rng(1))
+    assert isinstance(plain, NodeLink) and picks.dtype == np.int64
+    assert picks.min() >= 0 and picks.max() < 400 and 0.9 < variation(picks) < 1.1
+    bursty = BurstLink("t", "r", strength=0.0, excitation=0.8, memory=3.0)
+    assert variation(bursty.between(times, rates, np.random.default_rng(1))) > 2.0
+    once = bursty.between(times, rates, np.random.default_rng(2))
+    np.testing.assert_array_equal(once, bursty.between(times, rates, np.random.default_rng(2)))
+    shuffled = rng.permutation(len(times))
+    np.testing.assert_array_equal(
+        bursty.between(times[shuffled], rates, np.random.default_rng(2)), once[shuffled]
+    )
+    rated = BurstLink("t", "r", strength=1.5, excitation=0.0).between(times, rates, rng)
+    assert np.corrcoef(np.log1p(np.bincount(rated, minlength=400)), rates[:, 0])[0, 1] > 0.8
+    churning = BurstLink("t", "r", 0.0, 0.0, on_share=0.4, switching=0.1, periods=20)
+    period = np.minimum(times[:, 0] / times[-1, 0] * 20, 19).astype(int)
+    seen = np.zeros((400, 20), dtype=bool)
+    seen[churning.between(times, rates, rng), period] = True
+    assert 0.3 < seen.mean() < 0.5 and (seen[:, 1:] == seen[:, :-1]).mean() > 0.85
+    skewed = BurstLink("t", "r", 0.0, 0.5, popularity=Pareto(1.5), inactive=0.5)
+    assert (np.bincount(skewed.between(times, rates, rng), minlength=400) == 0).sum() >= 200
+    assert BurstLink("t", "r").between(times[:0], rates, rng).shape == (0,)
+    tied = BurstLink("t", "r").between(np.zeros((50, 1)), rates, rng)
+    assert tied.shape == (50,) and tied.max() < 400
+    for bad in (
+        {"strength": -1.0},
+        {"excitation": 1.0},
+        {"memory": 0.0},
+        {"on_share": 0.0},
+        {"switching": 1.5},
+        {"periods": 0},
+        {"periods": 2.5},
+        {"inactive": 1.0},
+    ):
+        with pytest.raises(ValueError):
+            BurstLink("t", "r", **bad)
+    with pytest.raises(ValueError, match="one time"):
+        BurstLink("t", "r").between(np.zeros((5, 2)), rates, rng)
+    with pytest.raises(ValueError, match="no parent rows"):
+        BurstLink("t", "r").between(times, rates[:0], rng)
+    never = BurstLink("t", "r", on_share=0.01, switching=0.01, periods=4)
+    with pytest.raises(ValueError, match="no parent with weight is created and on"):
+        never.between(times, rates[:2], np.random.default_rng(0))
+    created = rng.uniform(0.0, 1e6, 400)
+    created[0] = 0.0
+    born = bursty.between(times, rates, rng, created=created)
+    assert (times[:, 0] >= created[born]).all() and len(np.unique(born)) > 300
+    with pytest.raises(ValueError, match="no parent with weight is created"):
+        bursty.between(times, rates, rng, created=np.full(400, 2e6))
+    with pytest.raises(ValueError, match="one creation time"):
+        bursty.between(times, rates, rng, created=created[:5])

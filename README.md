@@ -196,7 +196,7 @@ By default, each row picks its parent at random. A key's options change that:
 
 | Option | Says |
 |---|---|
-| `link` | How rows pick parents: `RandomLink()`, `HSBMLink(popularity=Pareto(2.5))` for a few popular parents, `AffinityLink("style", "taste", strength=2.0)` for rows that pick parents whose hidden `taste` aligns with their own hidden `style`, or `TreeLink(roots=0.05)` for a hierarchy within one table |
+| `link` | How rows pick parents: `RandomLink()`, `HSBMLink(popularity=Pareto(2.5))` for a few popular parents, `AffinityLink("style", "taste", strength=2.0)` for rows that pick parents whose hidden `taste` aligns with their own hidden `style`, `BurstLink("when", "rate", excitation=0.6)` for events that come in bursts per parent, more often for parents with a higher hidden `rate`, or `TreeLink(roots=0.05)` for a hierarchy within one table |
 | `match={"region": "region"}` | Child and parent columns that must agree |
 | `prefer={Recorded("beds"): 0.05}` | Parents with more beds are picked more often |
 | `counts=Counts(4.0, causes=..., least=1, most=8)` | How many rows point at each parent, which sets the child table's size |
@@ -207,6 +207,10 @@ By default, each row picks its parent at random. A key's options change that:
 `Summary("staff", "team_id")` reads the rows that point back at a row. It gives their count, or,
 with a column, their `sum`, `mean`, `max` or `min`. Every summary except a count or a sum needs a
 `fill` for rows that nothing points at. A summary of a `Recorded` column skips blanks.
+
+`History("customer_id", "shock", decay=0.8)` reads, in a table with a time column, the rows before
+each row that point at the same parent: `shock` at the latest of them, plus 0.8 times its value at
+the one before, and so on, or zero for a parent's first row. So a customer's orders follow its past.
 
 When a key has `counts`, its table needs no row count of its own:
 

@@ -43,8 +43,8 @@ from plurel.distributions import (
     Trend,
     Uniform,
 )
-from plurel.graph import Recorded, Summary
-from plurel.links import AffinityLink, HSBMLink, Link, NodeLink, RandomLink, TreeLink
+from plurel.graph import History, Recorded, Summary
+from plurel.links import AffinityLink, BurstLink, HSBMLink, Link, NodeLink, RandomLink, TreeLink
 from plurel.prior import (
     Choices,
     IntegersRange,
@@ -66,6 +66,7 @@ __all__ = [
     "AffinityLink",
     "AutoRegressive",
     "Ball",
+    "BurstLink",
     "Beta",
     "ByLevel",
     "Calendar",
@@ -82,6 +83,7 @@ __all__ = [
     "Grid",
     "Gumbel",
     "HSBMLink",
+    "History",
     "Hidden",
     "IntegersRange",
     "Laplace",

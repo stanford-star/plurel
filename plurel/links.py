@@ -198,6 +198,107 @@ class AffinityLink:
 
 
 @dataclass(frozen=True)
+class BurstLink:
+    """Child rows, in the order of their times, node `child`, are the events of one self-exciting
+    process per parent, timed in rows. A row repeats the parent of an earlier row with the share
+    of the Hawkes intensity the earlier rows excite: `excitation` offspring per row, each `k` rows
+    later with weight decaying as exp(-k / `memory`). Otherwise it picks a parent that is on, with
+    log-odds `strength` times node `parent` plus the parent's log popularity. Each parent is on or
+    off over `periods` equal spans of rows, a Markov chain on an `on_share` of them that switches
+    at `switching` speed, 1 for fresh draws each span; an `inactive` share of the parents gets no
+    rows. With `created`, a node of the parent table holding each parent's creation time in the
+    units of `child`, no row picks a parent created after it."""
+
+    child: str
+    parent: str
+    strength: float = 1.0
+    excitation: float = 0.5
+    memory: float = 10.0
+    on_share: float = 1.0
+    switching: float = 1.0
+    periods: int = 32
+    popularity: Distribution | None = None
+    inactive: float = 0.0
+    created: str | None = None
+
+    def __post_init__(self) -> None:
+        if not 0.0 <= self.strength < np.inf:
+            raise ValueError("strength must be non-negative and finite")
+        if not 0.0 <= self.excitation < 1.0:
+            raise ValueError("excitation must be in [0, 1)")
+        if not 0.0 < self.memory < np.inf:
+            raise ValueError("memory must be positive and finite")
+        if not (0.0 < self.on_share <= 1.0 and 0.0 < self.switching <= 1.0):
+            raise ValueError("on_share and switching must be in (0, 1]")
+        if not isinstance(self.periods, int) or self.periods < 1:
+            raise ValueError("periods is a whole number, at least one")
+        if not 0.0 <= self.inactive < 1.0:
+            raise ValueError("inactive must be in [0, 1)")
+
+    def between(
+        self,
+        child: np.ndarray,
+        parent: np.ndarray,
+        rng: np.random.Generator,
+        created: np.ndarray | None = None,
+    ) -> np.ndarray:
+        """The parent row of each child row, from the child rows' times, the parents' rates and,
+        if given, the parents' creation times."""
+        _check_sizes(len(child), len(parent))
+        if child.shape[1] != 1 or parent.shape[1] != 1:
+            raise ValueError("a burst link reads one time per child row and one rate per parent")
+        if created is not None and created.shape != (len(parent),):
+            raise ValueError("one creation time per parent")
+        n = len(child)
+        order = np.argsort(child[:, 0], kind="stable")
+        times = child[order, 0]
+        log_rate = log_popularity(self.popularity, self.inactive, len(parent), rng)
+        log_rate = log_rate + self.strength * parent[:, 0]
+        rate = np.exp(log_rate - log_rate.max())
+        on = self.activity(len(parent), rng)
+        born = np.argsort(created, kind="stable") if created is not None else np.arange(len(parent))
+        since = np.full(len(parent), -np.inf) if created is None else created[born]
+        bounds = np.searchsorted(np.arange(n) * self.periods // max(n, 1), range(self.periods + 1))
+        draws = rng.random(n)
+        picks = np.empty(n, dtype=np.int64)
+        for k in np.flatnonzero(np.diff(bounds)):
+            rows = slice(bounds[k], bounds[k + 1])
+            cdf = np.r_[0.0, np.cumsum((rate * on[:, k])[born])]
+            total = cdf[np.searchsorted(since, times[rows], side="right")]
+            if (total <= 0).any():
+                raise ValueError("a row comes when no parent with weight is created and on")
+            picks[rows] = born[np.searchsorted(cdf[1:], draws[rows] * total, side="right")]
+        root = self.sources(n, rng)
+        while not np.array_equal(deeper := root[root], root):
+            root = deeper
+        out = np.empty(n, dtype=np.int64)
+        out[order] = picks[root]
+        return out
+
+    def activity(self, n_parent: int, rng: np.random.Generator) -> np.ndarray:
+        """Whether each parent is on in each period: its stationary share at first, then each
+        period flipping on to off at `switching` times the off share and back at it times the on
+        share."""
+        on = np.empty((n_parent, self.periods), dtype=bool)
+        on[:, 0] = rng.random(n_parent) < self.on_share
+        for k in range(1, self.periods):
+            flip = np.where(on[:, k - 1], 1.0 - self.on_share, self.on_share) * self.switching
+            on[:, k] = on[:, k - 1] ^ (rng.random(n_parent) < flip)
+        return on
+
+    def sources(self, n: int, rng: np.random.Generator) -> np.ndarray:
+        """Each row's own position in time order, or that of the earlier row it repeats: excited
+        by the kernel's mass over the rows before it against a base of one minus `excitation`,
+        and that row drawn by its kernel weight."""
+        own = np.arange(n)
+        decay = -1.0 / self.memory
+        reach = -np.expm1(own * decay)
+        excited = rng.random(n) * (1.0 - self.excitation * (1.0 - reach)) < self.excitation * reach
+        lag = 1 + np.floor(np.log1p(-rng.random(n) * reach) / decay).astype(np.int64)
+        return np.where(excited, own - np.minimum(lag, own), own)
+
+
+@dataclass(frozen=True)
 class TreeLink:
     roots: float = 0.1
 

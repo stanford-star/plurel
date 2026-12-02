@@ -32,6 +32,7 @@ from plurel.graph import (
     Edge,
     Foreign,
     Function,
+    History,
     LevelEdge,
     LinearEdge,
     LookupEdge,
@@ -47,8 +48,8 @@ from plurel.random import Range
 Weight = float | Range
 Levels = Mapping[object, Weight]  # an effect per level of a categorical cause
 Effect = Weight | tuple[Weight, Function] | Levels | tuple[Weight, Levels]
-# a cause names a column, a recorded value, a summary or a pair whose product it reads
-Cause = str | Recorded | Summary | tuple[str, str]
+# a cause names a column, a recorded value, a summary, a history or a pair whose product it reads
+Cause = str | Recorded | Summary | History | tuple[str, str]
 Causes = Mapping[Cause, Effect]
 
 CODE = ".code"  # a categorical column's hidden node holding its level's index
@@ -174,8 +175,8 @@ class Noise:
 
 
 def _tail(
-    cause: str | Recorded | Summary, keys: Collection[str]
-) -> str | Recorded | Foreign | Summary:
+    cause: str | Recorded | Summary | History, keys: Collection[str]
+) -> str | Recorded | Foreign | Summary | History:
     """The tail a cause reads: a local name, or `key.column` of the row the key points at."""
     if not isinstance(cause, str | Recorded):
         return cause
@@ -191,11 +192,13 @@ def _finite(value: object) -> float:
     return value
 
 
-def _levels(tail: str | Foreign | Summary, effects: Mapping[object, float]) -> Edge:
-    if isinstance(tail, Summary | Recorded) or isinstance(getattr(tail, "node", ""), Recorded):
+def _levels(tail: str | Foreign | Summary | History, effects: Mapping[object, float]) -> Edge:
+    if isinstance(tail, Summary | Recorded | History) or isinstance(
+        getattr(tail, "node", ""), Recorded
+    ):
         raise ValueError(
-            f"a summary is a number, as is a recorded value: give {tail!r} a weight, not an"
-            " effect per level"
+            f"a summary, a history and a recorded value are numbers: give {tail!r} a weight, not"
+            " an effect per level"
         )
     code = replace(tail, node=tail.node + CODE) if isinstance(tail, Foreign) else tail + CODE
     return LevelEdge(code, tuple((level, _finite(e)) for level, e in effects.items()))
@@ -215,7 +218,9 @@ def _scaled_levels(effect: Effect) -> Effect:
     return effect
 
 
-def _cause(cause: str | Recorded | Summary, effect: Effect, keys: Collection[str]) -> Edge:
+def _cause(
+    cause: str | Recorded | Summary | History, effect: Effect, keys: Collection[str]
+) -> Edge:
     """The edge of one cause: a weight, a weight and a transform, one effect per level, or a weight
     and the effects it scales."""
     tail = _tail(cause, keys)
