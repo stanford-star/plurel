@@ -48,6 +48,7 @@ from plurel.graph import (
     level_edges,
 )
 from plurel.io import create_database
+from plurel.layouts import Layered, ReverseRandomTree
 from plurel.links import AffinityLink, BurstLink, TreeLink
 from plurel.prior import (
     CALENDARS,
@@ -533,7 +534,7 @@ def test_schema_prior_realizes_databases_that_influence_each_other_both_ways():
                         assert isinstance(schema.tables[side].nodes["clock"].noise, TimeSeries)
         for (table, name), edges in schema.crossings.items():
             scm = schema.tables[table]
-            assert name[0] in "nm" and name[1:].isdigit()
+            assert name[0] in "nm" and name[1:].isdigit() or name.startswith("via_")
             for tail in (edge.parent for edge in edges):
                 if isinstance(tail, Summary):
                     seen.add("aggregate")
@@ -575,6 +576,58 @@ def test_schema_prior_realizes_databases_that_influence_each_other_both_ways():
         "history",
         "history over two keys",
     }
+
+
+def test_schema_prior_gathers_observed_nodes_along_paths_of_keys():
+    prior = SchemaPrior(
+        **SMALL,
+        table_count=IntegersRange(5, 7),
+        table_layouts=Choices((ReverseRandomTree(), Layered(3, 0.1))),
+        gather_count=IntegersRange(3, 3),
+        gather_observed_share=Range(1.0, 1.0),
+        gather_path_share=Range(0.7, 0.7),
+    )
+    lengths, sources, readers = [], [], []
+    for seed in range(6):
+        schema = prior.realize(seed)
+        observed = {
+            (table, p)
+            for table, scm in schema.tables.items()
+            for c in scm.columns
+            if c in scm.nodes
+            for p in scm.nodes[c].parents
+        }
+        for (table, name), edges in schema.crossings.items():
+            if name.startswith("via_"):
+                continue
+            for tail in (e.parent for e in edges if isinstance(e.parent, Foreign)):
+                parent = schema.keys[table, tail.key].parent
+                if parent != table and tail.node[0] in "nv":
+                    readers.append((table, name) in observed)
+                    if tail.node[0] == "n":
+                        sources.append((parent, tail.node) in observed)
+        read = {
+            (schema.keys[table, e.parent.key].parent, e.parent.node)
+            for (table, _), edges in schema.crossings.items()
+            for e in edges
+            if isinstance(e.parent, Foreign)
+        }
+        for table, scm in schema.tables.items():
+            for name in [n for n in scm.nodes if n.startswith("via_")]:
+                assert name in scm.hidden
+                length, node, at = 1, scm.nodes[name], table
+                while at is not None:
+                    (edge,) = node.edges
+                    assert isinstance(edge, ReadEdge) and isinstance(edge.parent, Foreign)
+                    at = schema.keys[at, edge.parent.key].parent
+                    node, length = schema.tables[at].nodes[edge.parent.node], length + 1
+                    assert node.dim == edge.dim
+                    at = at if edge.parent.node.startswith("via_") else None
+                if (table, name) in read:
+                    lengths.append(length)
+        schema.sample(prior.rows(schema, seed), seed=seed)
+    assert set(lengths) == {2, 3}
+    assert np.mean(sources) > 0.8 and np.mean(readers) > 0.8
 
 
 def test_schema_prior_knobs_switch_cross_table_structure_off():

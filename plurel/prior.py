@@ -515,7 +515,7 @@ class TablePrior:
         (Normal(), Laplace(scale=0.7), StudentT(4.0, 0.7), Affine(Gamma(2.0), -2.0, 0.7)),
         (4.0, 1.0, 1.0, 1.0),
     )
-    key_reader_share: Range = Range(0.1, 1.0)
+    key_reader_share: Range = Range(0.3, 1.0)
     edge_families: Choices = Choices(FAMILIES)
     root_noise: Choices = Choices(
         (
@@ -1037,6 +1037,16 @@ class TablePrior:
         return Column(node, marginal=self.column_marginals.draw(rng), missing=missing)
 
 
+def _gatherable(table: Table, tainted: set[str]) -> list[str]:
+    """The hidden nodes of a table that another table may gather: not tainted by later events,
+    not a relayed copy and not a time series' raw root."""
+    return [
+        n
+        for n in table.hidden
+        if n not in tainted and n[:4] != "via_" and not (n[0] == "r" and n[1:].isdigit())
+    ]
+
+
 def _summing(nodes: Mapping[str, Node]) -> list[str]:
     """The drawn summing nodes that read others, or every drawn summing node if none does."""
     summing = [name for name, node in nodes.items() if name[0] == "n" and node.op == "sum"]
@@ -1073,6 +1083,12 @@ def _wire(
         )
         crossings[node] = crossings.get(node, ()) + edges
     return chosen
+
+
+def _observed(scm: Table, names: list[str]) -> list[str]:
+    """The names among `names` that an observed column reads, or all of them if none does."""
+    read = {p for c in scm.columns if c in scm.nodes for p in scm.nodes[c].parents}
+    return [n for n in names if n in read] or names
 
 
 def _anchor(scm: Table, rng: np.random.Generator) -> str | None:
@@ -1153,6 +1169,10 @@ class SchemaPrior:
             key of an event table also shifts a fifth to four fifths of its summing nodes by a
             hidden effect per parent, of 1 to 4 standard deviations, and makes its free numeric
             roots AR(1) over each parent's earlier rows, decaying by 0.5 to 0.99 per row.
+        gather_observed_share: Share of the keys whose gathers and summaries read nodes that
+            observed columns read, into nodes that observed columns read, on both sides.
+        gather_path_share: Share of the gathered nodes read two keys up instead, through a hidden
+            copy in the table on the way, and the chance such a path goes a third key up.
         aggregate_share: Share of the keys between static tables that feed summaries of the
             child into the parent.
         aggregate_count: Child node summaries fed into the parent per such key.
@@ -1189,9 +1209,11 @@ class SchemaPrior:
     fk_duplicate_share: Range = Range(0.0, 0.3)
     self_reference_share: Range = Range(0.0, 0.6)
     self_reference_root_share: Range = Range(0.05, 0.5)
-    gather_count: Range = IntegersRange(0, 3)
-    aggregate_share: Range = Range(0.0, 1.0)
-    aggregate_count: Range = IntegersRange(1, 2)
+    gather_count: Range = IntegersRange(1, 4)
+    gather_observed_share: Range = Range(0.5, 1.0)
+    gather_path_share: Range = Range(0.0, 0.6)
+    aggregate_share: Range = Range(0.3, 1.0)
+    aggregate_count: Range = IntegersRange(1, 3)
     aggregates: Choices = Choices(("count", "sum", "mean", "max", "min"))
 
     def __post_init__(self) -> None:
@@ -1260,26 +1282,32 @@ class SchemaPrior:
         for name, column, fk in joined:
             if name in static and rng.random() < self.aggregate_share.draw(rng):
                 child, parent = tables[name], tables[fk.parent]
-                tails = {
-                    n: self.summary(name, column, n, child.nodes[n].dim, rng) for n in child.hidden
-                }
+                seen = rng.random() < self.gather_observed_share.draw(rng)
+                sources = _observed(child, list(child.hidden)) if seen else child.hidden
+                tails = {n: self.summary(name, column, n, child.nodes[n].dim, rng) for n in sources}
                 count = self.aggregate_count.draw(rng)
                 free = [n for n in _readers(parent) if n not in guarded[fk.parent]]
+                free = _observed(parent, free) if seen else free
                 readers = _wire(
                     parent, priors[fk.parent], crossings[fk.parent], tails, count, rng, free
                 )
                 tainted[fk.parent] |= _downstream(parent, readers)
         for name, column, fk in joined:
             child, parent = tables[name], tables[fk.parent]
-            plain = [
-                n
-                for n in parent.hidden
-                if n not in tainted[fk.parent] and not (n[0] == "r" and n[1:].isdigit())
+            seen = rng.random() < self.gather_observed_share.draw(rng)
+            plain = _gatherable(parent, tainted[fk.parent])
+            plain = _observed(parent, plain) if seen else plain
+            count, reach = self.gather_count.draw(rng), self.gather_path_share.draw(rng)
+            deep = sum(rng.random() < reach for _ in range(count))
+            relays = [
+                self.relay(tables, keys, fk.parent, tainted, seen, reach, rng) for _ in range(deep)
             ]
-            tails = {n: (Foreign(column, n), parent.nodes[n].dim) for n in plain}
-            count = self.gather_count.draw(rng)
+            parent = tables[fk.parent]
             free = [n for n in _readers(child) if n not in guarded[name]]
-            _wire(child, priors[name], crossings[name], tails, count, rng, free)
+            free = _observed(child, free) if seen else free
+            for sources, k in ((plain, count - deep), ([n for n in relays if n], deep)):
+                tails = {n: (Foreign(column, n), parent.nodes[n].dim) for n in sources}
+                _wire(child, priors[name], crossings[name], tails, k, rng, free)
         for name, column, fk in joined:
             if name not in static and self.gather_count.high > 0:
                 tables[fk.parent] = self.entity(tables, name, column, fk, crossings, guarded, rng)
@@ -1292,7 +1320,9 @@ class SchemaPrior:
                 keys[name]["parent_id"] = ForeignKey(name, link, fill=0.0)
                 scm = tables[name]
                 roots = [
-                    n for n in scm.hidden if not scm.nodes[n].parents and n not in tainted[name]
+                    n
+                    for n in scm.hidden
+                    if not scm.nodes[n].parents and n not in tainted[name] and n[:4] != "via_"
                 ]
                 tails = {n: (Foreign("parent_id", n), scm.nodes[n].dim) for n in roots}
                 readers = [
@@ -1325,6 +1355,41 @@ class SchemaPrior:
         how = self.aggregates.draw(rng)
         tail = Summary(table, column, source, how, fill=None if how in COMPLETE else 0.0)
         return tail, 1 if how == "count" else dim
+
+    def relay(
+        self,
+        tables: dict[str, Table],
+        keys: Mapping[str, Mapping[str, ForeignKey]],
+        table: str,
+        tainted: Mapping[str, set[str]],
+        seen: bool,
+        reach: float,
+        rng: np.random.Generator,
+        further: bool = True,
+    ) -> str | None:
+        """A hidden node added to `table` that copies a drawn untainted node of a table it
+        references, one observed columns read when `seen` and there is one, so a gather into
+        `table`'s children reads two keys up, or three with probability `reach`; None when there
+        is no key or node."""
+        ups = [column for column, fk in keys[table].items() if fk.parent != table]
+        if not ups:
+            return None
+        column = str(rng.choice(ups))
+        parent = keys[table][column].parent
+        source = None
+        if further and rng.random() < reach:
+            source = self.relay(tables, keys, parent, tainted, seen, reach, rng, further=False)
+        if source is None:
+            plain = _gatherable(tables[parent], tainted[parent])
+            plain = _observed(tables[parent], plain) if seen else plain
+            if not plain:
+                return None
+            source = str(rng.choice(plain))
+        name, scm = f"via_{column}_{source}", tables[table]
+        if name not in scm.nodes:
+            copy = ReadEdge(Foreign(column, source), dim=tables[parent].nodes[source].dim)
+            tables[table] = scm.like({**scm.table, name: Node(copy, noise=None)})
+        return name
 
     def rows(self, schema: Schema, seed: Seed = None) -> dict[str, int]:
         _, rng = generator(seed).spawn(2)

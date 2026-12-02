@@ -9,6 +9,16 @@ here.
 
 PluRel v2 is under active development toward a v2-alpha release.
 
+- **Moves draws** of `SchemaPrior`: observed columns depend more on related tables, one and two
+  keys away.
+  - New knob `gather_observed_share` (0.5 to 1): on that share of the keys, gathers and summaries
+    read nodes that observed columns read, into nodes that observed columns read.
+  - New knob `gather_path_share` (0 to 0.6): that share of the gathered nodes is read two keys up,
+    through a hidden copy `via_<key>_<node>` in the table on the way; such a path goes a third
+    key up with the same chance.
+  - `gather_count` is 1 to 4 (was 0 to 3), `aggregate_share` 0.3 to 1 (was 0 to 1),
+    `aggregate_count` 1 to 3 (was 1 to 2), and `TablePrior.key_reader_share` 0.3 to 1 (was 0.1
+    to 1).
 - **Moves draws** of `TablePrior` and `SchemaPrior`: integer-valued columns. Numeric columns may
   take count marginals (Poisson and negative binomial at means from 1 to about 100, and uniform
   integers), and a new knob, `column_coded_share`, records a share of the binned columns, the
