@@ -9,6 +9,11 @@ here.
 
 PluRel v2 is under active development toward a v2-alpha release.
 
+- `split_timestamps` returns two strictly increasing midnights that leave train, validation and
+  test rows each, the pair whose shares of rows at or after them come closest to the requested
+  shares; it raises when the timestamped rows fall on fewer than three days. Before, a short
+  span or a heavy last day could give both cutoffs the same day. Draws are unchanged; split
+  days may move by a day for existing seeds.
 - **Moves draws** of `TablePrior` and `SchemaPrior`: grouped tables only. Mechanisms differ by
   group: at each group level, a fifth to four fifths of the edges into summing nodes, at least
   one, are scaled by a gain per group (one plus a normal at the drift gain's 0.2 to 1), so slopes

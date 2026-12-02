@@ -12,12 +12,12 @@ def run(*flags: str) -> subprocess.CompletedProcess:
 
 
 def test_script_writes_one_loadable_database_per_seed(tmp_path):
-    flags = ("--seed_offset", "5", "--num_proc", "2", "--out_dir", str(tmp_path))
+    flags = ("--seed_offset", "3", "--num_proc", "2", "--out_dir", str(tmp_path))
     done = run(*flags, "--num_dbs", "2")
     assert done.returncode == 0, done.stderr
     names = sorted(line.split(":")[0] for line in done.stdout.splitlines())
-    assert names == ["plurel-5", "plurel-6"]
-    for seed in (5, 6):
+    assert names == ["plurel-3", "plurel-4"]
+    for seed in (3, 4):
         dataset = load_dataset(tmp_path / f"plurel-{seed}")
         assert dataset.val_timestamp < dataset.test_timestamp
         db = dataset.get_db()

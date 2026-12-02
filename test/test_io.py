@@ -17,11 +17,15 @@ from plurel import (
     Categorical,
     Exponential,
     ForeignKey,
+    LogIntegersRange,
+    LogRange,
     Normal,
     Numeric,
     PrimaryKey,
     Schema,
+    SchemaPrior,
     Table,
+    TablePrior,
     Uniform,
 )
 from plurel.columns import DEFAULT_CALENDAR, Column
@@ -369,9 +373,51 @@ def test_split_timestamps_follow_the_pooled_time_columns(schema):
     assert abs((when < test).mean() - 0.9) < 0.02
     with pytest.raises(ValueError, match="timestamped"):
         split_timestamps(Database({"customers": db.table_dict["customers"]}))
-    for bad in ((0.0, 0.1), (0.5, 0.5), (-0.1, 0.2)):
+    for bad in ((0.0, 0.1), (0.5, 0.5), (-0.1, 0.2), (float("nan"), 0.1)):
         with pytest.raises(ValueError, match="share"):
             split_timestamps(db, *bad)
+
+
+def _days(*counts: int) -> Database:
+    when = pd.Series(
+        np.repeat(pd.date_range("2024-01-01 06:00", periods=len(counts), freq="D"), counts)
+    )
+    return Database({"e": RelbenchTable(pd.DataFrame({"t": when}), {}, None, "t")})
+
+
+def _split_sizes(db: Database, val: pd.Timestamp, test: pd.Timestamp) -> list[int]:
+    when = pd.concat(
+        [table.df[table.time_col] for table in db.table_dict.values() if table.time_col]
+    )
+    return [(when < val).sum(), ((when >= val) & (when < test)).sum(), (when >= test).sum()]
+
+
+def test_split_days_stay_apart_when_the_shares_fall_on_one_day():
+    for counts, expected in (
+        ((50, 30, 20), [50, 30, 20]),
+        ((80, 1, 19), [80, 1, 19]),
+        ((10, 10, 10, 70), [20, 10, 70]),
+        ((5, 90, 5), [5, 90, 5]),
+        ((40, 40, 10, 5, 5), [80, 10, 10]),
+    ):
+        db = _days(*counts)
+        val, test = split_timestamps(db)
+        assert val < test and val == val.normalize()
+        assert _split_sizes(db, val, test) == expected
+    with pytest.raises(ValueError, match="three days"):
+        split_timestamps(_days(60, 40))
+
+
+def test_prior_databases_split_into_three_nonempty_parts():
+    prior = SchemaPrior(
+        activity_row_count=LogIntegersRange(500, 1_000),
+        table_prior=TablePrior(time_span=LogRange(30.0, 120.0)),
+    )
+    for seed in range(20):
+        schema = prior.realize(seed)
+        db = create_database(schema, schema.sample(prior.rows(schema, seed), seed=seed))
+        val, test = split_timestamps(db)
+        assert val < test and min(_split_sizes(db, val, test)) > 0
 
 
 def test_importing_plurel_leaves_relbench_unloaded_until_a_database_function_is_asked_for():
