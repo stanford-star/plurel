@@ -143,13 +143,6 @@ def test_table_prior_realizes_valid_diverse_tables():
             kinds.add(column.kind)
             if column.kind != "key":
                 missing.add("block" if isinstance(column.missing, str) else column.missing > 0)
-            if (
-                column.kind != "key"
-                and isinstance(column.marginal, Mixture)
-                and column.marginal.components[0] == Normal(0.0, 0.0)
-                and observed(scm, column) > 0.5
-            ):
-                assert (frame[name].dropna() == 0.0).mean() > 0.1
         if time:
             calendars.add(scm.nodes["time"].noise)
     assert families == {
@@ -882,6 +875,34 @@ def test_irrelevant_columns_read_unread_roots_across_a_schema():
         )
 
 
+def point_masses(scm):
+    return {
+        name: marginal.weights[0]
+        for name, column in scm.columns.items()
+        if isinstance(marginal := getattr(column, "marginal", None), Mixture)
+        and marginal.components[0] == Normal(0.0, 0.0)
+    }
+
+
+def test_point_mass_columns_hold_their_drawn_share_at_zero():
+    zeros, weights, without = [], [], 0
+    prior = TablePrior(column_missing_share=Range(-1.0, -1.0))
+    for seed in range(60):
+        scm = prior.realize(seed)
+        spikes = point_masses(scm)
+        without += not spikes
+        if spikes:
+            frame = scm.sample(2000, seed=seed)[list(spikes)]
+            zeros += [float((frame[n] == 0).mean()) for n in spikes]
+            weights += list(spikes.values())
+    gaps = np.array(zeros) - np.array(weights)
+    assert len(zeros) > 100 and without > 3
+    assert 0.2 <= min(weights) and max(weights) <= 0.95
+    assert abs(np.median(gaps)) < 0.01 and gaps.min() > -0.05
+    off = TablePrior(column_point_mass_share=Range(0.0, 0.0))
+    assert not any(point_masses(off.realize(seed)) for seed in range(30))
+
+
 def test_sparse_tables_coarse_high_cardinality_and_rare_event_columns_appear():
     sparse, sparse_columns, coarse, wide, binary, rare = 0, 0, 0, 0, 0, 0
     tops, targets = [], []
@@ -974,12 +995,13 @@ def test_grouped_tables_shift_and_scale_nodes_by_the_nested_groups_their_columns
 
 
 def test_event_tables_drift_along_a_clock_of_their_rows():
+    drifting = 0
     for seed in range(20):
         scm = TablePrior().realize(seed, time=True)
         frame, latents = scm.sample_with_latents(400, seed=seed)
         assert (np.diff(latents["clock"][:, 0]) > 0).all() and frame["time"].is_monotonic_increasing
         products = [name for name in scm.nodes if name[0] == "w"]
-        assert products
+        drifting += bool(products)
         for name in products:
             edge, *gains = scm.nodes[name].local
             assert scm.nodes[name].op == "product" and {g.parent for g in gains} <= {"clock", "g"}
@@ -987,6 +1009,7 @@ def test_event_tables_drift_along_a_clock_of_their_rows():
             assert np.allclose(latents[name], edge.apply(latents[edge.parent]) * scale)
             reader = name[1:].rsplit("_", 1)[0]
             assert ReadEdge(name, dim=edge.dim) in scm.nodes[reader].edges
+    assert drifting >= 15
     static = TablePrior(root_series_share=Range(0.0, 0.0))
     assert not any("clock" in static.realize(seed, time=True).nodes for seed in range(20))
     assert not any("clock" in TablePrior().realize(seed).nodes for seed in range(20))

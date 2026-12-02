@@ -95,9 +95,6 @@ CALENDARS = (
     replace(DEFAULT_CALENDAR, weekday_weights=LEISURE, hour_weights=EVENING_HOURS),
     replace(DEFAULT_CALENDAR, hour_weights=(1.0,) * 24),
 )
-ZERO_INFLATED = tuple(
-    Mixture((Normal(0.0, 0.0), Exponential()), (share, 1.0 - share)) for share in (0.3, 0.7)
-)
 OUTLIERS = Mixture((Normal(), Normal(0.0, 8.0)), (0.97, 0.03))
 COARSE = (Grid(2), Grid(3), Grid(5, 0.5), Grid(8, 0.25))
 HEAVY = (StudentT(1.0), LogNormal(0.0, 2.0))
@@ -106,6 +103,7 @@ HIGH_CARDINALITY_SHARE = 0.01
 BINARY_SHARE = 0.4
 RARE_SHARE = 0.03
 RARE_TOP = Range(0.95, 0.999)
+SPIKE_TOP = Range(0.2, 0.95)
 COUNTS = (
     *(Poisson(mean) for mean in (1.0, 4.0, 15.0, 60.0)),
     *(NegativeBinomial(r, p) for r, p in ((1.0, 0.3), (0.7, 0.05), (2.0, 0.02))),
@@ -511,10 +509,13 @@ class TablePrior:
         column_noise_std: Standard deviation of the noise of a projected column, relative to its
             standardized projection.
         column_marginals: Marginal a numeric column is rank-mapped onto; None keeps the latent,
-            a mixture with a point mass gives a zero-inflated column, one with a wide component
-            gives outliers, a `Grid` gives a coarse column of a few ordered levels, Cauchy and a wide
-            lognormal very heavy tails, two separated modes or a U-shaped beta flat ones, and
-            Poisson, negative binomial and uniform integer marginals counts.
+            a mixture with a wide component gives outliers, a `Grid` gives a coarse column of a
+            few ordered levels, Cauchy and a wide lognormal very heavy tails, two separated modes
+            or a U-shaped beta flat ones, and Poisson, negative binomial and uniform integer
+            marginals counts.
+        column_point_mass_share: Share of the numeric columns whose drawn marginal, the latent's
+            normal scores if None, is mixed with a point mass at zero of weight 20% to 95%, the
+            spikes below those of rare events; past 0 it puts mass on tables with none.
         column_binned_share: Share of the numeric columns that are binned into categories instead;
             past 0 or 1 it puts mass on tables with no binned column or only binned ones. While
             positive, a quarter of the tables also get a `group` column, besides `column_count`,
@@ -635,17 +636,17 @@ class TablePrior:
             Gamma(2.0),
             Affine(LogNormal(), scale=-1.0),
             NegativeBinomial(3.0, 0.4),
-            *ZERO_INFLATED,
             OUTLIERS,
             *COARSE,
             *HEAVY,
             *FLAT,
             *COUNTS,
         ),
-        (3.0, 1.0, 1.0, 1.0, 1.0, 1.0, 0.7, 0.7, 0.7, 0.7, 0.7, 1.0, 1.0, 0.5, 0.4, 0.4, 0.4, 0.4)
+        (3.0, 1.0, 1.0, 1.0, 1.0, 1.0, 0.7, 0.7, 0.7, 0.7, 0.7, 0.5, 0.4, 0.4, 0.4, 0.4)
         + (0.7, 0.7, 0.7, 0.7)
         + (0.8,) * len(COUNTS),
     )
+    column_point_mass_share: Range = Range(-0.3, 0.6)
     column_binned_share: Range = Range(-0.4, 1.1)
     column_bin_count: Range = LogIntegersRange(2, 50)
     column_coded_share: Range = Range(0.0, 1.0)
@@ -819,7 +820,7 @@ class TablePrior:
                 numeric.append(below)
             else:
                 same = kind == "copy"
-                marginal = columns[name].marginal if same else self.column_marginals.draw(rng)
+                marginal = columns[name].marginal if same else self.marginal(rng)
                 numeric.append(self.duplicate(columns, name, marginal, start, rng))
 
     def duplicate(
@@ -1146,7 +1147,15 @@ class TablePrior:
                 probabilities=probabilities,
                 missing=missing,
             )
-        return Column(node, marginal=self.column_marginals.draw(rng), missing=missing)
+        return Column(node, marginal=self.marginal(rng), missing=missing)
+
+    def marginal(self, rng: np.random.Generator) -> Distribution | None:
+        """A drawn marginal, at `column_point_mass_share` with a point mass at zero."""
+        drawn = self.column_marginals.draw(rng)
+        if rng.random() >= self.column_point_mass_share.draw(rng):
+            return drawn
+        top = SPIKE_TOP.draw(rng)
+        return Mixture((Normal(0.0, 0.0), drawn or Normal()), (top, 1.0 - top))
 
 
 def _gatherable(table: Table, tainted: set[str]) -> list[str]:

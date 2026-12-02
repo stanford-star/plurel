@@ -9,6 +9,11 @@ here.
 
 PluRel v2 is under active development toward a v2-alpha release.
 
+- **Moves draws** of `TablePrior` and `SchemaPrior`: point-mass columns. A new knob,
+  `column_point_mass_share` (default `Range(-0.3, 0.6)`, so some tables have none), gives that
+  share of the numeric columns a point mass at zero, mixed into their drawn marginal at a weight
+  of 20% to 95%, the spikes below those of rare events. The two fixed zero-inflated marginals
+  leave `column_marginals`.
 - **Moves draws** of `TablePrior` and `SchemaPrior`: grouped tables only. Group and clock gains
   scale only the edges into summing nodes that do not read the group root, so a subgroup's or
   the clock's gain no longer scales a group's random effects in place of a slope.
