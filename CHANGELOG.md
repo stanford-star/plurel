@@ -9,6 +9,14 @@ here.
 
 PluRel v2 is under active development toward a v2-alpha release.
 
+- **Moves draws** of `TablePrior` and `SchemaPrior`: grouped tables only. Mechanisms differ by
+  group: at each group level, a fifth to four fifths of the edges into summing nodes, at least
+  one, are scaled by a gain per group (one plus a normal at the drift gain's 0.2 to 1), so slopes
+  vary by group, besides the intercepts per group. Half the grouped tables add a `subgroup`
+  column nesting Zipf-like subgroups in each group, more in larger groups, with their own
+  intercepts and slopes on top. Group and clock gains share one mechanism: a product node
+  `w<node>_<edge>` that collects every gain on an edge. Tables without a `group` column draw as
+  before.
 - **Moves draws** of `TablePrior` and `SchemaPrior`: noise whose spread follows a level. A new
   `Node(spread=...)`, a one-wide edge reading a node of the table, multiplies each row's noise by
   the exponential of the edge's value, clipped to ±2.5 (default None, as before). The table prior

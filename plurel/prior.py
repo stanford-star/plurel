@@ -1,5 +1,6 @@
-from collections.abc import Hashable, Mapping
+from collections.abc import Callable, Hashable, Mapping
 from dataclasses import dataclass, fields, replace
+from functools import partial
 
 import numpy as np
 import pandas as pd
@@ -116,6 +117,7 @@ GROUPED_SHARE = 0.25
 GROUP_COUNT = LogIntegersRange(5, 500)
 GROUP_REACH = Range(0.2, 0.8)
 GROUP_EFFECT = LogRange(0.3, 2.0)
+NESTED_SHARE = 0.5
 DRIFT_GAIN = LogRange(0.2, 1.0)
 DRIFT_CYCLES = LogRange(0.25, 2.0)
 DRIFT_TERMS = 3
@@ -197,6 +199,38 @@ def _gain(dim: int, amplitude: float, rng: np.random.Generator) -> Edge:
     phases = np.r_[0.0, rng.uniform(0.0, 2.0 * np.pi, DRIFT_TERMS)]
     terms = rng.normal(0.0, amplitude / np.sqrt(DRIFT_TERMS), (DRIFT_TERMS, dim))
     return FourierEdge("clock", frequencies, phases, np.vstack([np.ones((1, dim)), terms]))
+
+
+def _slopes(
+    probabilities: tuple[float, ...], dim: int, amplitude: float, rng: np.random.Generator
+) -> Edge:
+    """A gain per group and dimension: one plus a normal draw at `amplitude`."""
+    gains = 1.0 + rng.normal(0.0, amplitude, (len(probabilities), dim))
+    return QuantileEdge("g", probabilities, gains)
+
+
+def _scale(
+    nodes: dict[str, Node],
+    share: float,
+    amplitude: float,
+    gain: Callable[[int, float, np.random.Generator], Edge],
+    rng: np.random.Generator,
+) -> None:
+    """Scale a `share` of the edges into the summing nodes, at least one if any, each by its own
+    drawn `gain`, through a product node `w<node>_<edge>` that collects every gain on that edge."""
+    inputs = [(name, j) for name in _summing(nodes) for j in range(len(nodes[name].edges))]
+    if not inputs:
+        return
+    drawn = [pair for pair in inputs if rng.random() < share]
+    for name, j in drawn or [inputs[rng.integers(len(inputs))]]:
+        edges, product = list(nodes[name].edges), f"w{name}_{j}"
+        factor = gain(edges[j].dim, amplitude, rng)
+        if product in nodes:
+            nodes[product] = replace(nodes[product], edges=nodes[product].edges + (factor,))
+            continue
+        nodes[product] = Node((edges[j], factor), "product", noise=None)
+        edges[j] = ReadEdge(product, dim=edges[j].dim)
+        nodes[name] = replace(nodes[name], edges=tuple(edges))
 
 
 def _zipf(k: int, rng: np.random.Generator) -> np.ndarray:
@@ -463,7 +497,8 @@ class TablePrior:
             Poisson, negative binomial and uniform integer marginals counts.
         column_binned_share: Share of the numeric columns that are binned into categories instead;
             past 0 or 1 it puts mass on tables with no binned column or only binned ones. While
-            positive, a quarter of the tables also get a `group` column, besides `column_count`.
+            positive, a quarter of the tables also get a `group` column, besides `column_count`,
+            and half of those a `subgroup` column nested in it; the mechanism differs by group.
         column_bin_count: Categories of a binned column, from at least two; one binned column in
             a hundred has 200 to 2,000 categories of Zipf-like shares instead. While it can draw
             two, four in ten of the rest take two outright, so about half are binary flags. Three
@@ -701,7 +736,8 @@ class TablePrior:
         self.spreads(nodes, rng)
         self.derive(columns, rng)
         if self.column_binned_share.high > 0 and rng.random() < GROUPED_SHARE:
-            columns["group"] = self.coded(self.group(nodes, rng), rng)
+            for name, column in self.group(nodes, rng).items():
+                columns[name] = self.coded(column, rng)
         if time and self.root_series_share.high > 0:
             self.drift(nodes, rng)
         season = None
@@ -780,26 +816,37 @@ class TablePrior:
         columns[copied] = replace(columns[name], node=node, marginal=marginal)
         return copied
 
-    def group(self, nodes: dict[str, Node], rng: np.random.Generator) -> Column:
+    def group(self, nodes: dict[str, Node], rng: np.random.Generator) -> dict[str, Column]:
         """Make the table grouped: a group root whose levels a `group` column records, with Zipf-like
-        group sizes, and a share of the summing nodes, at least one, shifted by a random effect per group."""
-        k = GROUP_COUNT.draw(rng)
-        probabilities = tuple(float(p) for p in _zipf(k, rng))
+        group sizes, and at `NESTED_SHARE` a `subgroup` column nesting Zipf-like subgroups in each
+        group, more in larger groups. At each level, a share of the edges into the summing nodes,
+        at least one if any, is scaled by a gain per group, so slopes differ by group, and a share
+        of the summing nodes, at least one, is shifted by a random effect per group."""
+        counts = sorted(GROUP_COUNT.draw(rng) for _ in range(1 + (rng.random() < NESTED_SHARE)))
+        levels = [_zipf(counts[0], rng)]
+        if counts[-1] > counts[0]:
+            split = 1 + rng.multinomial(counts[-1] - counts[0], levels[0])
+            levels.append(np.concatenate([p * _zipf(m, rng) for p, m in zip(levels[0], split)]))
         nodes["g"] = Node(dim=1, standardize=True)
-        reach, effect = GROUP_REACH.draw(rng), GROUP_EFFECT.draw(rng)
-        summing = _summing(nodes)
-        shifted = [name for name in summing if rng.random() < reach] or [str(rng.choice(summing))]
-        for name in shifted:
-            shifts = rng.normal(0.0, effect, (k, nodes[name].dim))
-            edge = QuantileEdge("g", probabilities, shifts)
-            nodes[name] = replace(nodes[name], edges=nodes[name].edges + (edge,))
-        categories = tuple(f"g{j}" for j in range(k))
-        return Column(
-            Node(ReadEdge("g"), noise=None),
-            "categorical",
-            categories=categories,
-            probabilities=probabilities,
-        )
+        columns = {}
+        for name, shares in zip(("group", "subgroup"), levels):
+            probabilities = tuple(float(p) for p in shares)
+            share, amplitude = GROUP_REACH.draw(rng), DRIFT_GAIN.draw(rng)
+            _scale(nodes, share, amplitude, partial(_slopes, probabilities), rng)
+            reach, effect = GROUP_REACH.draw(rng), GROUP_EFFECT.draw(rng)
+            summing = _summing(nodes)
+            shifted = [n for n in summing if rng.random() < reach] or [str(rng.choice(summing))]
+            for target in shifted:
+                shifts = rng.normal(0.0, effect, (len(probabilities), nodes[target].dim))
+                edge = QuantileEdge("g", probabilities, shifts)
+                nodes[target] = replace(nodes[target], edges=nodes[target].edges + (edge,))
+            columns[name] = Column(
+                Node(ReadEdge("g"), noise=None),
+                "categorical",
+                categories=tuple(f"{name[0]}{j}" for j in range(len(probabilities))),
+                probabilities=probabilities,
+            )
+        return columns
 
     def coded(self, column: Column, rng: np.random.Generator) -> Column:
         """A binned column, at the coded share, recorded as distinct integer codes in random order."""
@@ -815,16 +862,7 @@ class TablePrior:
         so relations change strength over time."""
         nodes["clock"] = Node(dim=1, noise=CLOCK)
         share, amplitude = GROUP_REACH.draw(rng), DRIFT_GAIN.draw(rng)
-        inputs = [(name, j) for name in _summing(nodes) for j in range(len(nodes[name].edges))]
-        if not inputs:
-            return
-        drawn = [pair for pair in inputs if rng.random() < share]
-        for name, j in drawn or [inputs[rng.integers(len(inputs))]]:
-            edges = list(nodes[name].edges)
-            gain = _gain(edges[j].dim, amplitude, rng)
-            nodes[f"w{name}_{j}"] = Node((edges[j], gain), "product", noise=None)
-            edges[j] = ReadEdge(f"w{name}_{j}", dim=edges[j].dim)
-            nodes[name] = replace(nodes[name], edges=tuple(edges))
+        _scale(nodes, share, amplitude, _gain, rng)
 
     def seasons(self, nodes: dict[str, Node], rng: np.random.Generator) -> Seasonal:
         """Make an event table seasonal: its time series and a share of its summing nodes, at least

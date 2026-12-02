@@ -64,6 +64,8 @@ from plurel.prior import (
     _grow,
 )
 
+GROUPS = ("group", "subgroup")
+
 
 def _derived(name: str) -> bool:
     return name[0] == "d" and name[1:].isdigit()
@@ -119,7 +121,7 @@ def test_table_prior_realizes_valid_diverse_tables():
         assert prior.realize(seed, time=time).order == scm.order
         frame = scm.sample(200, seed=seed)
         assert frame.equals(scm.sample(200, seed=seed)) and len(frame) == 200
-        extra = ("group" in frame) + sum(map(_derived, frame))
+        extra = sum(n in frame for n in GROUPS) + sum(map(_derived, frame))
         assert scm.pkey_column == "id" and 3 <= len(frame.columns) - extra <= 102
         assert 2 <= sum(name.startswith("n") for name in scm.nodes) <= 32
         for name, node in scm.nodes.items():
@@ -296,12 +298,12 @@ def test_table_prior_columns_past_the_slots_are_projections():
     for seed in range(5):
         scm = prior.realize(seed)
         edges = [
-            c.node.edges[0] for n, c in scm.columns.items() if c.kind != "key" and n != "group"
+            c.node.edges[0] for n, c in scm.columns.items() if c.kind != "key" and n not in GROUPS
         ]
         assert len(edges) == 10 and sum(isinstance(edge, ReadEdge) for edge in edges) <= 4
         scm.sample(50, seed=seed)
     narrow = replace(prior, node_width=IntegersRange(1, 1)).realize(0)
-    assert len(set(narrow.columns) - {"group"}) == 3
+    assert len(set(narrow.columns) - set(GROUPS)) == 3
 
 
 def _dense(scm, name: str) -> bool:
@@ -346,7 +348,7 @@ def test_missing_blocks_blank_their_columns_where_their_indicator_is_highest():
         frame, latents = scm.sample_with_latents(2000, seed=seed)
         blocks: dict[str, list[str]] = {}
         for name, column in scm.columns.items():
-            if column.kind != "key" and name != "group" and column.node.parents:
+            if column.kind != "key" and name not in GROUPS and column.node.parents:
                 blocks.setdefault(column.missing, []).append(name)
         sparse = any(observed(scm, column) <= 0.1 for column in scm.columns.values())
         assert all(isinstance(block, str) for block in blocks) and len(blocks) <= 3 + sparse
@@ -372,6 +374,7 @@ def test_columns_of_a_prior_table_read_distinct_slots():
             (column.node.edges[0].parent, column.node.edges[0].slot)
             for name, column in scm.columns.items()
             if column.kind != "key"
+            and name not in GROUPS
             and column.node.parents
             and not _derived(name)
             and isinstance(column.node.edges[0], ReadEdge)
@@ -614,7 +617,13 @@ def test_schema_prior_realizes_databases_that_influence_each_other_both_ways():
             above, stack = {table}, [table]
             while stack:
                 child = stack.pop()
-                found = {fk.parent for fk in bound(schema) if fk.table == child} - above
+                found = {fk.parent for fk in bound(schema) if fk.table == child} | {
+                    e.parent.table
+                    for (t, _), edges in schema.crossings.items()
+                    for e in edges
+                    if t == child and isinstance(e.parent, Summary)
+                }
+                found -= above
                 above |= found
                 stack += found
             more = {t: n if t in above else 2 * n for t, n in rows.items()}
@@ -839,7 +848,7 @@ def test_irrelevant_columns_read_unread_roots_across_a_schema():
     correlations = []
     for seed in range(8):
         scm = TablePrior(column_irrelevant_share=Range(1.0, 1.0)).realize(seed)
-        observed = [n for n, c in scm.columns.items() if c.kind != "key" and n != "group"]
+        observed = [n for n, c in scm.columns.items() if c.kind != "key" and n not in GROUPS]
         assert all(not scm.columns[n].node.parents for n in observed)
         assert not any(n in node.parents for node in scm.nodes.values() for n in observed)
         frame = scm.sample(800, seed=seed)[observed].apply(lambda s: s.astype("category").cat.codes)
@@ -912,29 +921,39 @@ def test_sparse_tables_coarse_high_cardinality_and_rare_event_columns_appear():
             Grid(**bad)
 
 
-def test_grouped_tables_shift_nodes_by_the_group_their_column_records():
-    grouped = 0
-    for seed in range(60):
-        scm = TablePrior().realize(seed)
+def test_grouped_tables_shift_and_scale_nodes_by_the_nested_groups_their_columns_record():
+    grouped, nested, sloped = 0, 0, 0
+    for seed in range(80):
+        scm = TablePrior().realize(seed, time=seed % 2 == 1)
         if "group" not in scm.columns:
             continue
         grouped += 1
         frame, latents = scm.sample_with_latents(800, seed=seed)
-        codes = scm.columns["group"].codes(latents["group"])
+        gains = [gain for n, node in scm.nodes.items() if n[0] == "w" for gain in node.edges[1:]]
+        sloped += all(
+            any(g.parent == "g" and g.probabilities == scm.columns[n].probabilities for g in gains)
+            for n in GROUPS
+            if n in scm.columns
+        )
+        codes = {n: scm.columns[n].codes(latents[n]) for n in GROUPS if n in scm.columns}
         effects = [
             edge
             for node in scm.nodes.values()
             for edge in node.edges
             if isinstance(edge, QuantileEdge) and edge.parent == "g"
         ]
-        assert effects
+        assert {e.probabilities for e in effects} == {scm.columns[n].probabilities for n in codes}
         for edge in effects:
             levels = bin_levels(
                 latents["g"][:, 0], level_edges(latents["g"][:, 0], edge.probabilities)
             )
-            assert (levels == codes).all()
+            assert any((levels == c).all() for c in codes.values())
+        if "subgroup" in codes:
+            nested += 1
+            within = pd.crosstab(codes["subgroup"], codes["group"]).gt(0).sum(axis=1)
+            assert (within == 1).all()
         assert frame["group"].nunique() > 1
-    assert 5 < grouped < 30
+    assert 5 < grouped < 40 and 0 < nested < grouped and sloped == grouped
 
 
 def test_event_tables_drift_along_a_clock_of_their_rows():
@@ -945,9 +964,9 @@ def test_event_tables_drift_along_a_clock_of_their_rows():
         products = [name for name in scm.nodes if name[0] == "w"]
         assert products
         for name in products:
-            edge, gain = scm.nodes[name].local
-            assert scm.nodes[name].op == "product" and gain.parent == "clock"
-            scale = gain.apply(latents["clock"])
+            edge, *gains = scm.nodes[name].local
+            assert scm.nodes[name].op == "product" and {g.parent for g in gains} <= {"clock", "g"}
+            scale = np.prod([gain.apply(latents[gain.parent]) for gain in gains], axis=0)
             assert np.allclose(latents[name], edge.apply(latents[edge.parent]) * scale)
             reader = name[1:].rsplit("_", 1)[0]
             assert ReadEdge(name, dim=edge.dim) in scm.nodes[reader].edges
@@ -1004,11 +1023,14 @@ def test_event_tables_are_seasonal_in_the_calendar_time_of_their_rows():
 def test_noise_spreads_follow_a_parent_or_the_level_of_a_time_series():
     spread, numeric = 0, 0
     for seed in range(20):
-        for name, node in TablePrior().realize(seed).nodes.items():
+        nodes = TablePrior().realize(seed).nodes
+        for name, node in nodes.items():
             if name[0] == "n" and node.parents and not node.onehot:
                 numeric += 1
                 spread += node.spread is not None
-                assert node.spread is None or node.spread.parent in {e.parent for e in node.local}
+                read = {e.parent for e in node.local}
+                read |= {nodes[p].local[0].parent for p in read if p[0] == "w"}
+                assert node.spread is None or node.spread.parent in read
     assert 0.5 < spread / numeric < 0.9
     rng = np.random.default_rng(0)
     spreads = np.array([TablePrior().warp(rng).series(rng).spread for _ in range(300)])
