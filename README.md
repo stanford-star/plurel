@@ -300,8 +300,8 @@ and when it matters.
 
 `TablePrior` and `SchemaPrior` draw whole tables and databases at random. Every setting is a
 `Range` or a `Choices`, and their docstrings list them all. By default, a database has 2 to 20
-tables. Tables that others point at have 500 to 1,000 rows, and event tables have 10,000 to
-30,000:
+tables. Tables that others point at have at most a drawn 500 to 1,000 rows, fewer than each static
+table pointing at them by a drawn ratio of 1 to 100, and event tables have 10,000 to 30,000:
 
 ```python
 from plurel import IntegersRange, LogIntegersRange, SchemaPrior, TablePrior

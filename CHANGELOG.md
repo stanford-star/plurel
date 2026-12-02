@@ -9,6 +9,12 @@ here.
 
 PluRel v2 is under active development toward a v2-alpha release.
 
+- **Moves draws** of `SchemaPrior.rows`: row counts follow the schema. A table that static
+  tables reference has at most each one's rows over a ratio of 1 to 100 drawn per key, so
+  lookup tables of tens of rows sit under larger entity tables and more of their rows have
+  children. A table keeps at least 10 rows, the base clusters of its HSBM links, and, when a
+  burst link times events into it, the fewest `entity_row_count` rows; `entity_row_count` is now
+  the most rows of a referenced table. Realized schemas are unchanged.
 - **Breaking**: `ForeignKey(created=...)` names a node of the parent holding each row's creation
   time; every drawn link, random, HSBM, affinity or burst, then points each row only at parents
   created at or before its time, through one shared `Gate`, and a row before every parent raises. It

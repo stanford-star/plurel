@@ -53,6 +53,7 @@ from plurel.links import AffinityLink, BurstLink, TreeLink
 from plurel.prior import (
     CALENDARS,
     COUNTS,
+    LEAST_ROWS,
     Choices,
     IntegersRange,
     LogIntegersRange,
@@ -498,11 +499,22 @@ def test_schema_prior_realizes_databases_that_influence_each_other_both_ways():
         rows = prior.rows(schema, seed)
         referenced = {fk.parent for fk in bound(schema) if fk.parent != fk.table}
         for table, count in rows.items():
-            low, high = (60, 120) if table in referenced else (300, 600)
-            assert low <= count <= high
             scm = schema.tables[table]
             assert table in referenced or scm.time_column == "time"
             assert scm.time_column or not any(n.startswith("time") for n in scm.nodes)
+            if table not in referenced:
+                assert 300 <= count <= 600
+                continue
+            least = prior.least(schema, table)
+            assert LEAST_ROWS <= least <= count <= 120
+            static = [
+                k.table
+                for k in bound(schema)
+                if k.parent == table and schema.tables[k.table].time_column is None
+            ]
+            assert all(count <= max(rows[s], least) for s in static if s != table)
+            if count < 60:
+                seen.add("lookup")
         frames, latents = schema.sample_with_latents(rows, seed=seed)
         for table, scm in schema.tables.items():
             timed = [fk for fk in bound(schema) if fk.table == table]
@@ -625,6 +637,7 @@ def test_schema_prior_realizes_databases_that_influence_each_other_both_ways():
         "timed chain",
         "same time",
         "bridge",
+        "lookup",
     }
 
 
