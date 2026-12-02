@@ -474,7 +474,9 @@ class TablePrior:
         node_max_width: Widest a concat node may be; one whose parents' widths sum past it
             reduces them with sum instead. Concat widths compound through a DAG with several
             paths (thousands at 16 nodes). None leaves them unbounded.
-        node_categorical_share: Share of the nodes that are categorical, one-hot nodes.
+        node_categorical_share: Share of the nodes that are categorical, one-hot nodes. Skewed
+            low and past 0 or 1, so most tables have few categorical columns or none, and a
+            minority are mostly or only categorical.
         node_class_count: Classes of a categorical node, and levels of a lookup edge; from at
             least two. While it can draw two, four categorical nodes in ten take two outright, so
             about half are binary.
@@ -599,7 +601,7 @@ class TablePrior:
     )
     node_width: Range = LogIntegersRange(1, 8)
     node_max_width: int | None = 128
-    node_categorical_share: Range = Range(0.0, 0.6)
+    node_categorical_share: Range = Range(-0.4, 1.4, shape=(1.0, 2.0))
     node_class_count: Range = IntegersRange(2, 10)
     node_class_temperature: Range = LogRange(0.2, 1.0)
     node_ops: Choices = Choices(

@@ -9,6 +9,10 @@ here.
 
 PluRel v2 is under active development toward a v2-alpha release.
 
+- **Moves draws** of `TablePrior` and `SchemaPrior`: the share of categorical columns varies
+  widely by table. `node_categorical_share` defaults to `Range(-0.4, 1.4, shape=(1.0, 2.0))`, was
+  `Range(0.0, 0.6)`: skewed low, with mass on tables with no categorical node and on tables
+  with only categorical nodes.
 - **Moves draws** of `TablePrior` and `SchemaPrior`: missing rates reach mostly empty columns and
   are set per column. `column_missing_rate` defaults to `LogRange(0.01, 0.95)`, up from
   `LogRange(0.01, 0.5)`. Each column of a structured missingness block now cuts the block's shared
