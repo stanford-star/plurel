@@ -35,6 +35,13 @@ PluRel v2 is under active development toward a v2-alpha release.
   up to 0.01 to 0.3; its keys from event tables read them and take no inactive share. No column
   records them, and such tables take no self-referential tree key, which orders rows by position,
   not creation. Timed referenced tables keep their recorded time as each row's creation.
+- **Moves draws** of `TablePrior` and `SchemaPrior`: table width on a log scale. `column_count`
+  defaults to `LogIntegersRange(2, 2000, shape=(2.0, 4.0), fixed=True)` instead of
+  `IntegersRange(2, 100)`: most tables have a few to a few dozen columns, and a thin tail reaches
+  thousands, wide tables whose columns are projections of a few wide nodes and irrelevant roots.
+  A new `Range(fixed=True)` keeps its shape when a prior is warped. `SchemaPrior.table_prior`
+  keeps `IntegersRange(2, 100)`. A table drawing more columns than its nodes offer, with no
+  numeric node two wide, makes its last node one instead of stopping short.
 - `split_timestamps` returns two strictly increasing midnights that leave train, validation and
   test rows each, the pair whose shares of rows at or after them come closest to the requested
   shares; it raises when the timestamped rows fall on fewer than three days. Before, a short

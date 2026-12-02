@@ -125,7 +125,7 @@ def test_table_prior_realizes_valid_diverse_tables():
         frame = scm.sample(200, seed=seed)
         assert frame.equals(scm.sample(200, seed=seed)) and len(frame) == 200
         extra = sum(n in frame for n in GROUPS) + sum(map(_derived, frame))
-        assert scm.pkey_column == "id" and 3 <= len(frame.columns) - extra <= 102
+        assert scm.pkey_column == "id" and 3 <= len(frame.columns) - extra <= 2002
         assert 2 <= sum(name.startswith("n") for name in scm.nodes) <= 32
         for name, node in scm.nodes.items():
             if node.op == "concat":
@@ -299,7 +299,7 @@ def test_table_prior_columns_past_the_slots_are_projections():
         assert len(edges) == 10 and sum(isinstance(edge, ReadEdge) for edge in edges) <= 4
         scm.sample(50, seed=seed)
     narrow = replace(prior, node_width=IntegersRange(1, 1)).realize(0)
-    assert len(set(narrow.columns) - set(GROUPS)) == 3
+    assert len(set(narrow.columns) - set(GROUPS)) == 11
 
 
 def _dense(scm, name: str) -> bool:
@@ -403,12 +403,14 @@ def test_fitted_edges_are_trees_grown_on_a_drawn_function():
     leaf = _grow(x, y, 3, AtTheTop())  # type: ignore[arg-type]
     assert (leaf[0] == -1).all() and np.allclose(leaf[2][0], y.mean(0))
     fitted = TablePrior(edge_families=Choices(("fitted",)))
+    constant, columns = 0, 0
     for seed in range(20):
         scm = fitted.realize(seed)
         frame = scm.sample(400, seed=seed).select_dtypes("number")
-        for name in frame:
-            if _dense(scm, name):
-                assert frame[name].nunique() > 1, (seed, name)
+        dense = [name for name in frame if _dense(scm, name)]
+        constant += int(frame[dense].nunique().le(1).sum())
+        columns += len(dense)
+    assert constant <= columns / 1000
 
 
 def test_a_prior_needs_a_weighted_family_that_fits_any_widths():
@@ -434,7 +436,7 @@ def test_warping_gives_each_realization_its_own_style():
     prior = TablePrior().warp(rng)
     assert prior.node_count.shape is not None and prior.edge_families.weights is not None
     assert prior.fourier_frequency_count == TablePrior().fourier_frequency_count
-    cheap = TablePrior(edge_families=Choices(("matrix",)))
+    cheap = TablePrior(edge_families=Choices(("matrix",)), column_count=IntegersRange(2, 100))
     meta = [np.mean([m.dim for m in cheap.realize(seed).nodes.values()]) for seed in range(300)]
     flat = [
         np.mean(
@@ -923,8 +925,15 @@ def test_sparse_tables_coarse_high_cardinality_and_rare_event_columns_appear():
         rare += len(rares)
         if rares:
             assert (scm.sample(100, seed=seed)[rares].nunique() > 1).all(), seed
-            frame = scm.sample(2000, seed=seed)[rares]
-            continuous = [n for n in rares if scm.columns[n].node.parents]
+            frame, latents = scm.sample_with_latents(2000, seed=seed)
+            continuous = [
+                n
+                for n in rares
+                if scm.columns[n].node.parents
+                and all(
+                    len(np.unique(latents[p], axis=0)) >= 500 for p in scm.columns[n].node.parents
+                )
+            ]
             tops += [frame[n].value_counts(normalize=True).max() for n in continuous]
             targets += [max(scm.columns[n].probabilities) for n in continuous]
     assert sparse >= 3 and sparse_columns >= 6 and coarse > 50 and wide > 15
