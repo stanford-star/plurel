@@ -270,6 +270,9 @@ def test_standardize_gives_a_unit_scale_signal_that_crossing_terms_join():
     x = rng.normal(3.0, 40.0, (500, 2))
     z = standardize(x)
     assert np.allclose(z.mean(0), 0.0) and np.allclose(z.std(0), 1.0)
+    for offset in (1e12, 1e15, 1e17):
+        far = standardize(offset + rng.normal(0.0, offset * 1e-15 + 1.0, (747, 3)).round())
+        assert np.abs(far.mean(0)).max() < 1e-9 and np.allclose(far.std(0), 1.0)
     assert (standardize(np.full((4, 1), 7.0)) == 0.0).all()
     assert standardize(np.empty((0, 3))).shape == (0, 3)
     node = Node((LinearEdge("x", 1000.0),), noise=None, standardize=True)

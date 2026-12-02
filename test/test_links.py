@@ -359,3 +359,14 @@ def test_every_link_points_after_a_parents_end_only_in_spans_it_is_back():
         Gate.created(times, created, created, back)
     with pytest.raises(ValueError, match="one row of returns"):
         Gate.created(times, created, ended, back[:5])
+    early = Gate.created(times, created + 1.5e6, ended + 1.5e6, back)
+    late = {
+        "random": RandomLink().sample(3000, 400, rng, early),
+        "hsbm": HSBMLink((2, 3), (2, 2)).sample(3000, 400, rng, early),
+        "affinity": AffinityLink("c", "p", 2.0).between(*nodes, rng, early),
+        "burst": BurstLink("t", "r", 0.5, 0.8, 30.0).between(
+            times[:, None], nodes[1][:, :1], rng, early
+        ),
+    }
+    for name, picks in late.items():
+        assert (picks[times < 5e5] < 0).all() and (picks >= 0).any(), name

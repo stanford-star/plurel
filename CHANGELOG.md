@@ -9,6 +9,13 @@ here.
 
 PluRel v2 is under active development toward a v2-alpha release.
 
+- **Moves draws** in the last bits wherever a node standardizes its signal: `standardize` centers
+  twice, so a signal far from zero against its spread comes out at zero mean instead of shifted by
+  rounding; a shifted entity vitality had put every creation after the database's events. A key
+  whose parents end (`ended`, `returns`) now treats a row that comes before every parent's
+  creation like one that comes after every end: it points at none under `unmatched="null"` and
+  otherwise raises "no parent of ... is open". `SchemaPrior` draws no longer raise "a row comes
+  before any parent it may point at is created".
 - **Moves draws** of `TablePrior` and `SchemaPrior`: compositions. A new distribution,
   `Dirichlet`, draws a node's dimensions as shares that sum to one. A new knob,
   `column_simplex_share` (default 0.02), gives that share of the tables a root of two to eight
