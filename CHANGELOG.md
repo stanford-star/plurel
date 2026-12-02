@@ -9,6 +9,13 @@ here.
 
 PluRel v2 is under active development toward a v2-alpha release.
 
+- **Moves draws** of `TablePrior` and `SchemaPrior` for tables with a time column: event tables
+  drift by relations that change strength over time, not by level offsets. Every table with a time
+  column, when time series are on, gets the `clock` root (not half of them), and a fifth to four
+  fifths of the edges into its summing nodes, at least one if any, are each scaled per dimension
+  by a smooth gain of the clock: one plus three slow cosines, a quarter to two cycles over the
+  rows, of amplitude 0.2 to 1.0, through a product node `w<node>_<edge>`. The regime and trend
+  offsets on the clock are removed. A `TablePrior` table without a time column draws as before.
 - **Moves draws** of `SchemaPrior`: event tables follow each entity's own past.
   - New link `BurstLink(child, parent, strength, excitation, memory, on_share, switching,
     periods, popularity, inactive, created)`: the rows, in the order of their times, are the

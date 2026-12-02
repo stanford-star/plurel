@@ -106,9 +106,9 @@ GROUPED_SHARE = 0.25
 GROUP_COUNT = LogIntegersRange(5, 500)
 GROUP_REACH = Range(0.2, 0.8)
 GROUP_EFFECT = LogRange(0.3, 2.0)
-DRIFTING_SHARE = 0.5
-DRIFT_REGIMES = LogIntegersRange(2, 12)
-DRIFT_EFFECT = LogRange(0.1, 1.0)
+DRIFT_GAIN = LogRange(0.2, 1.0)
+DRIFT_CYCLES = LogRange(0.25, 2.0)
+DRIFT_TERMS = 3
 CLOCK = TimeSeries(Trend(1.0, 1.0), Cycle(1.0, 0.0), AutoRegressive(0.0, 0.0))
 SEASON_PERIODS = (DAY, WEEK, YEAR / 12.0, YEAR)
 SEASON_SCALE = LogRange(0.2, 2.0)
@@ -150,6 +150,16 @@ COPY_NOISE = LogRange(0.01, 0.3)
 
 def _ratio(numerator: np.ndarray, denominator: np.ndarray) -> np.ndarray:
     return numerator / denominator
+
+
+def _gain(dim: int, amplitude: float, rng: np.random.Generator) -> Edge:
+    """A smooth gain in time per dimension: one plus a few slow cosines of the clock, each at
+    `amplitude` over the root of their count."""
+    cycles = np.array([DRIFT_CYCLES.draw(rng) for _ in range(DRIFT_TERMS)])
+    frequencies = np.r_[0.0, 2.0 * np.pi * cycles][None]
+    phases = np.r_[0.0, rng.uniform(0.0, 2.0 * np.pi, DRIFT_TERMS)]
+    terms = rng.normal(0.0, amplitude / np.sqrt(DRIFT_TERMS), (DRIFT_TERMS, dim))
+    return FourierEdge("clock", frequencies, phases, np.vstack([np.ones((1, dim)), terms]))
 
 
 def _zipf(k: int, rng: np.random.Generator) -> np.ndarray:
@@ -385,7 +395,8 @@ class TablePrior:
             product of two other families never feeds a categorical node.
         root_noise: Exogenous distribution of a source node.
         root_series_share: Share of the source nodes of a table with a time column that are time
-            series over the rows, which a calendar keeps in time order.
+            series over the rows, which a calendar keeps in time order. While positive, such a
+            table also drifts: a share of its relations change strength along a `clock` root.
         series_trend_alpha: Exponent of the trend of a time series.
         series_trend_scale: Rise of the trend over the rows.
         series_cycle_periods: Periods of the cycle over the rows.
@@ -619,7 +630,7 @@ class TablePrior:
         self.derive(columns, rng)
         if self.column_binned_share.high > 0 and rng.random() < GROUPED_SHARE:
             columns["group"] = self.group(nodes, rng)
-        if time and self.root_series_share.high > 0 and rng.random() < DRIFTING_SHARE:
+        if time and self.root_series_share.high > 0:
             self.drift(nodes, rng)
         if time and self.root_series_share.high > 0:
             self.seasons(nodes, rng)
@@ -714,19 +725,21 @@ class TablePrior:
         )
 
     def drift(self, nodes: dict[str, Node], rng: np.random.Generator) -> None:
-        """Make an event table drift: a `clock` root that is each row's place in time, and a share of
-        the summing nodes, at least one, shifted per period of time and along a trend in time."""
+        """Make an event table drift: a `clock` root that is each row's place in time, and a share
+        of the edges into its summing nodes, at least one if any, scaled by a smooth gain in time,
+        so relations change strength over time."""
         nodes["clock"] = Node(dim=1, noise=CLOCK)
-        k = DRIFT_REGIMES.draw(rng)
-        periods = tuple(float(p) for p in rng.dirichlet(np.ones(k)))
-        reach, effect = GROUP_REACH.draw(rng), DRIFT_EFFECT.draw(rng)
-        summing = _summing(nodes)
-        shifted = [name for name in summing if rng.random() < reach] or [str(rng.choice(summing))]
-        for name in shifted:
-            dim = nodes[name].dim
-            regimes = QuantileEdge("clock", periods, rng.normal(0.0, effect, (k, dim)))
-            trend = MatrixEdge("clock", rng.normal(0.0, effect, (1, dim)))
-            nodes[name] = replace(nodes[name], edges=nodes[name].edges + (regimes, trend))
+        share, amplitude = GROUP_REACH.draw(rng), DRIFT_GAIN.draw(rng)
+        inputs = [(name, j) for name in _summing(nodes) for j in range(len(nodes[name].edges))]
+        if not inputs:
+            return
+        drawn = [pair for pair in inputs if rng.random() < share]
+        for name, j in drawn or [inputs[rng.integers(len(inputs))]]:
+            edges = list(nodes[name].edges)
+            gain = _gain(edges[j].dim, amplitude, rng)
+            nodes[f"w{name}_{j}"] = Node((edges[j], gain), "product", noise=None)
+            edges[j] = ReadEdge(f"w{name}_{j}", dim=edges[j].dim)
+            nodes[name] = replace(nodes[name], edges=tuple(edges))
 
     def seasons(self, nodes: dict[str, Node], rng: np.random.Generator) -> None:
         """Make an event table seasonal: its time series and a share of its summing nodes, at least
