@@ -194,6 +194,7 @@ def describe_table(table: object) -> dict[str, object]:
         "time_column": table.time_column,
         "primary_key": table.pkey_column,
         "rows": table.size,
+        "replicates": plain(table.replicates),
         "columns": entries,
     }
 

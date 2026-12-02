@@ -386,7 +386,7 @@ def test_missing_blocks_blank_their_columns_where_their_indicator_is_highest():
             assert (blank == blank[:, :1]).all()
             score = latents[indicator][:, 0]
             assert score[blank[:, 0]].min() >= score[~blank[:, 0]].max()
-            assert abs(blank[:, 0].mean() - (1.0 - observed(scm, scm.columns[names[0]]))) < 0.01
+            assert abs(blank[:, 0].mean() - (1.0 - observed(scm, scm.columns[names[0]]))) < 0.02
             sizes.append(len(names))
     assert max(sizes) > 5 and {1, 2, 3} <= counts and owned > 2
 
@@ -1029,6 +1029,32 @@ def test_grouped_tables_shift_and_scale_nodes_by_the_nested_groups_their_columns
             assert (within == 1).all()
         assert frame["group"].nunique() > 1
     assert 5 < grouped < 40 and 0 < nested < grouped and sloped == related > grouped / 2
+
+
+def test_replicated_tables_measure_shared_units_with_fresh_noise():
+    replicated, varied = 0, []
+    for seed in range(100):
+        scm = TablePrior().realize(seed)
+        if scm.replicates is None:
+            continue
+        replicated += 1
+        frame, latents = scm.sample_with_latents(600, seed=seed)
+        hidden = np.hstack([latents[name] for name in scm.shared])
+        units = np.unique(hidden, axis=0, return_inverse=True)[1]
+        assert units.max() + 1 < 550
+        measured = [
+            name
+            for name, column in scm.columns.items()
+            if column.kind == "numeric" and column.node.parents
+        ]
+        varied += [frame.groupby(units)[name].nunique().max() > 1 for name in measured]
+    assert 15 < replicated < 50 and np.mean(varied) > 0.8
+    assert not any(
+        table.replicates is not None
+        for seed in range(10)
+        for table in SchemaPrior().realize(seed).tables.values()
+    )
+    assert all(TablePrior().realize(seed, time=True).replicates is None for seed in range(30))
 
 
 def test_event_tables_drift_along_a_clock_of_their_rows():

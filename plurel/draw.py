@@ -10,6 +10,7 @@ import pandas as pd
 
 from plurel.columns import Column
 from plurel.declare import CODE, ForeignKey
+from plurel.distributions import Distribution
 from plurel.graph import AGGREGATES, COMPLETE, Edge, Foreign, History, Node, Recorded, Summary
 from plurel.links import (
     RETURN_SPANS,
@@ -65,6 +66,14 @@ def filled(values: np.ndarray, tail: Recorded, where: str) -> np.ndarray:
     return np.where(blank, tail.fill, values)
 
 
+def units(counts: Distribution, n: int, rng: np.random.Generator) -> np.ndarray:
+    """Each of `n` rows' unit, shuffled: units of `counts` rows each, the last cut short."""
+    sizes = counts.sample(n, rng)
+    if (sizes < 1).any() or (sizes % 1 != 0).any():
+        raise ValueError("replicates draws whole counts of at least one row per unit")
+    return np.searchsorted(np.cumsum(sizes), np.arange(n), side="right")[rng.permutation(n)]
+
+
 def per(fk: ForeignKey) -> str:
     return f" per {', '.join(fk.together)}" if fk.together else ""
 
@@ -80,6 +89,11 @@ class Run:
         self.records: dict[str, dict[str, pd.Series]] = {t: {} for t in schema.tables}
         self.recorded: dict[str, dict[str, np.ndarray]] = {t: {} for t in schema.tables}
         self.links: dict[tuple[str, str], np.ndarray] = {}
+        self.units = {
+            t: units(scm.replicates, rows[t], self.stream("units", t, ""))
+            for t, scm in schema.tables.items()
+            if scm.replicates is not None
+        }
 
     def stream(self, kind: str, table: str, name: str) -> np.random.Generator:
         return lane(self.root, kind, self.schema.identity[table], name)
@@ -111,16 +125,24 @@ class Run:
                 self.latents[table][name] = checked(name, node, held[table][name], n)
                 continue
             edges = self.schema.crossings.get((table, name), ())
-            value = self.evaluate(table, node, edges, self.stream("noise", table, name))
+            stream = self.stream("noise", table, name)
+            value = self.evaluate(table, node, edges, stream, name in scm.shared)
             self.latents[table][name] = checked(name, node, value, n)
         return self
 
     def evaluate(
-        self, table: str, node: Node, edges: tuple[Edge, ...], stream: np.random.Generator
+        self,
+        table: str,
+        node: Node,
+        edges: tuple[Edge, ...],
+        stream: np.random.Generator,
+        shared: bool = False,
     ) -> np.ndarray:
         """A node's value over the rows of `table`: its edges, those the schema resolves among
-        them, plus its noise."""
+        them, plus its noise, which a node its table's units share draws once per unit."""
         exogenous, across = node.sample_noise(self.rows[table], stream), None
+        if shared:
+            exogenous = exogenous[self.units[table]]
         for edge in edges:
             term = edge.apply(self.resolve(table, edge.parent))
             across = term if across is None else across + term

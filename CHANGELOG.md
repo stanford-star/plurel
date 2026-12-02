@@ -65,6 +65,15 @@ PluRel v2 is under active development toward a v2-alpha release.
   intercepts and slopes on top. Group and clock gains share one mechanism: a product node
   `w<node>_<edge>` that collects every gain on an edge. Tables without a `group` column draw as
   before.
+- **Moves draws** of `TablePrior.realize`: replicate measurements. A new `Table(replicates=...)`,
+  a distribution of rows per unit (default None, as before), draws rows as replicates of units:
+  the rows of a unit share every hidden latent that reads no column and nothing across keys
+  (`Table.shared`; a held node takes its given values), and columns, and what reads them, draw fresh
+  noise per row; a replicated table has no foreign keys and no time column. The table prior
+  draws 30% of its tables without time as replicates, one plus geometric counts of a mean of 0.3
+  to 3 extra rows per unit, and gives their numeric columns that read a node as it is
+  measurement noise; categorical columns record the unit. Tables of a schema prior draw as
+  before. `describe` gives `replicates`.
 - **Moves draws** of `TablePrior` and `SchemaPrior`: noise whose spread follows a level. A new
   `Node(spread=...)`, a one-wide edge reading a node of the table, multiplies each row's noise by
   the exponential of the edge's value, clipped to ±2.5 (default None, as before). The table prior

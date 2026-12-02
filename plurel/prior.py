@@ -116,6 +116,8 @@ SHARE_CONCENTRATION = LogRange(0.5, 5.0)
 SHARE_FLOOR = 0.05
 SPARSE_TABLE_SHARE = 0.05
 GROUPED_SHARE = 0.25
+REPLICATED_SHARE = 0.3
+REPLICATE_EXTRA = LogRange(0.3, 3.0)
 GROUP_COUNT = LogIntegersRange(5, 500)
 GROUP_REACH = Range(0.2, 0.8)
 GROUP_EFFECT = LogRange(0.3, 2.0)
@@ -693,9 +695,11 @@ class TablePrior:
 
     def realize(self, seed: Seed = None, *, time: bool = False) -> Table:
         rng = generator(seed)
-        return self.warp(rng).build(rng, time=time)
+        return self.warp(rng).build(rng, time=time, alone=True)
 
-    def build(self, rng: np.random.Generator, time: bool) -> Table:
+    def build(self, rng: np.random.Generator, time: bool, alone: bool = False) -> Table:
+        """A drawn table; one drawn `alone`, outside a schema and without time, is a table of
+        replicates at `REPLICATED_SHARE`."""
         width, n = self.column_count.draw(rng), self.node_count.draw(rng)
         if self.node_column_ratio is not None:
             n = min(n, max(2, int(np.ceil(self.node_column_ratio * width))))
@@ -796,7 +800,31 @@ class TablePrior:
             season = self.seasons(nodes, rng)
         if time:
             columns[TIME] = Column(Node(noise=self.calendar(season, rng)), "timestamp")
-        return Table({**nodes, **columns}, time_column=TIME if time else None)
+        replicates = None
+        if alone and not time and rng.random() < REPLICATED_SHARE:
+            replicates = self.replicate(columns, rng)
+        return Table(
+            {**nodes, **columns}, time_column=TIME if time else None, replicates=replicates
+        )
+
+    def replicate(
+        self, columns: dict[str, Column | PrimaryKey | Derived], rng: np.random.Generator
+    ) -> Distribution:
+        """Measurement noise on every numeric column that reads a node as it is, so categorical
+        columns alone record the unit as it is; returns the rows per unit, one plus geometric
+        counts of a drawn mean."""
+        for name, column in columns.items():
+            if (
+                isinstance(column, Column)
+                and column.kind == "numeric"
+                and column.node.noise is None
+            ):
+                std = self.column_noise_std.draw(rng)
+                noise = Affine(self.node_noise_shapes.draw(rng), scale=std)
+                node = replace(column.node, noise=noise, standardize=True)
+                columns[name] = replace(column, node=node)
+        mean = REPLICATE_EXTRA.draw(rng)
+        return Affine(NegativeBinomial(1.0, 1.0 / (1.0 + mean)), loc=1.0)
 
     def node(
         self,

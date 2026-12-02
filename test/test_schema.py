@@ -20,6 +20,7 @@ from plurel import (
     Uniform,
 )
 from plurel.columns import DEFAULT_CALENDAR, Column
+from plurel.distributions import Affine, Poisson
 from plurel.draw import Linked, Run
 from plurel.graph import (
     AGGREGATES,
@@ -856,3 +857,32 @@ def test_a_key_with_ended_parents_raises_or_leaves_rows_empty_when_none_is_open(
         assert (times[~empty] < ended[picked[~empty].astype(int)]).all()
     with pytest.raises(ValueError, match="ended and returns go together"):
         ForeignKey("customers", created="joined", ended="left")
+
+
+def test_replicated_rows_share_hidden_latents_and_differ_by_column_noise():
+    counts = Affine(Poisson(2.0), loc=1.0)
+    entries = {
+        "h": Node(dim=2, standardize=True),
+        "x": Column(Node(MatrixEdge("h", np.ones((2, 1))), noise=Normal(0.0, 0.1))),
+        "y": Column(Node(MatrixEdge("h", np.ones((2, 1))), noise=None)),
+        "after": Node(ReadEdge("x"), noise=Normal()),
+    }
+    table = Table(entries, replicates=counts)
+    assert table.shared == {"h"}
+    frame, latents = table.sample_with_latents(N, seed=0)
+    units, sizes = np.unique(latents["h"], axis=0, return_inverse=True, return_counts=True)[1:]
+    assert sizes.max() > 1 and len(sizes) < N / 2
+    assert frame.groupby(units)["y"].nunique().max() == 1
+    assert frame["x"].nunique() == len(np.unique(latents["after"])) == N
+    alone = Table(entries).sample_with_latents(N, seed=0)[1]["h"]
+    assert len(np.unique(alone, axis=0)) == N
+    with pytest.raises(ValueError, match="whole counts"):
+        Table(entries, replicates=Normal()).sample(N, seed=0)
+    timed = {**entries, "t": Column(Node(noise=DEFAULT_CALENDAR), "timestamp")}
+    for bad in (
+        {"table": timed, "time_column": "t", "replicates": counts},
+        {"table": {**entries, "p_id": ForeignKey("p")}, "replicates": counts},
+        {"table": entries, "replicates": 3},
+    ):
+        with pytest.raises(ValueError, match="replicates"):
+            Table(**bad)

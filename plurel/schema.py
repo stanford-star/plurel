@@ -18,6 +18,7 @@ from plurel.declare import (
     key_node,
 )
 from plurel.describe import describe_schema, describe_table, explain
+from plurel.distributions import Distribution
 from plurel.draw import Linked, Run
 from plurel.fit import fitted
 from plurel.graph import (
@@ -78,7 +79,10 @@ class Table:
     The lower-level `Node` and `Column` are accepted too. A table holding ranges is a family:
     `realize(seed)` makes a generator of it, which `sample` draws rows from. `doc`, `target` and
     `sources` say what the table records, what it is read for and where its numbers come from;
-    `docs` holds each entry's description, from its `doc` or given, and survives realizing."""
+    `docs` holds each entry's description, from its `doc` or given, and survives realizing.
+    With `replicates`, a distribution of whole counts of at least one, rows are replicates of
+    units, so many rows per unit: the rows of a unit share every hidden latent that reads no column
+    and nothing across keys, `shared`; columns, and what reads them, draw fresh noise per row."""
 
     def __init__(
         self,
@@ -90,8 +94,10 @@ class Table:
         target: str | None = None,
         sources: str | None = None,
         docs: Mapping[str, str] | None = None,
+        replicates: Distribution | None = None,
     ) -> None:
         self.declared = dict(table)
+        self.replicates = replicates
         self.authored = self.declared
         self.name, self.doc, self.target, self.sources = name, doc, target, sources
         given = {k: e.doc for k, e in self.declared.items() if getattr(e, "doc", None)}
@@ -178,6 +184,15 @@ class Table:
         }
         self.check_records(table, kinds)
         self.plan()
+        if replicates is not None and not hasattr(replicates, "sample"):
+            raise ValueError(f"replicates must be a distribution, not {replicates!r}")
+        if replicates is not None and (self.fkeys or time_column is not None):
+            raise ValueError("a table of replicates has no foreign keys and no time column")
+        self.shared: set[str] = set()
+        for name in self.order if replicates is not None else ():
+            if name in self.hidden and name not in self.crossing:
+                if all(parent in self.shared for parent in self.graph[name]):
+                    self.shared.add(name)
         for name, column in self.columns.items():
             if getattr(column, "fit_shares", None) and name in self.crossing:
                 raise ValueError(
@@ -299,6 +314,7 @@ class Table:
             "target": self.target,
             "sources": self.sources,
             "docs": self.docs,
+            "replicates": self.replicates,
         }
 
     @property
