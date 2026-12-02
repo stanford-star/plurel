@@ -113,7 +113,10 @@ def test_clip_round_and_missing_apply_to_the_column():
             "unknown levels",
         ),
         ({"y": Real(["a", "b"]), "x": Numeric(causes={"y": 1.0})}, "in no order"),
-        ({"x": Numeric(causes={Summary("t", "k"): {"a": 1.0}})}, "a summary is a number"),
+        (
+            {"x": Numeric(causes={Summary("t", "k"): {"a": 1.0}})},
+            "a summary, a history and a recorded value are numbers",
+        ),
         ({"x": Real([1.0, 2.0]), "y": Real([1.0])}, "row count"),
         ({"x": "y"}, "a key, a column"),
         ({"x": Numeric(noise=0.1)}, "has none"),

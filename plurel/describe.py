@@ -13,6 +13,7 @@ import pandas as pd
 from plurel.declare import CODE, Declaration, Derived, ForeignKey, PrimaryKey
 from plurel.graph import (
     Foreign,
+    History,
     LevelEdge,
     LinearEdge,
     MatrixEdge,
@@ -52,13 +53,15 @@ def plain(value: object) -> object:
 
 
 def reading(tail: object) -> dict[str, object]:
-    """What a tail reads and in which values: a column of this table, one across a key, or a
-    summary of the rows pointing back."""
+    """What a tail reads and in which values: a column of this table, one across a key, a
+    summary of the rows pointing back, or the earlier rows of the same parent."""
     if isinstance(tail, Recorded):
         return {"reads": tail.column, "values": "recorded", "fill": tail.fill}
     if isinstance(tail, Foreign):
         inner = reading(tail.node)
         return {**inner, "reads": f"{tail.key}.{inner['reads']}"}
+    if isinstance(tail, History):
+        return {"history": tail.key, "reads": tail.node, "values": "latent", "decay": tail.decay}
     if isinstance(tail, Summary):
         inner = {} if tail.node is None else reading(tail.node)
         return {
@@ -210,6 +213,8 @@ def said(cause: Mapping[str, object]) -> str:
     if "summary" in cause:
         what = cause["how"] + ("" if cause["reads"] is None else f" of {cause['reads']}")
         read = f"{what} over {cause['summary']}.{cause['key']}"
+    elif "history" in cause:
+        read = f"earlier {cause['reads']} by {cause['history']} (decay {cause['decay']:g})"
     elif "product" in cause:
         read = " * ".join(cause["product"])
     else:

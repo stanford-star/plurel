@@ -10,7 +10,7 @@ import pandas as pd
 
 from plurel.columns import Column
 from plurel.declare import CODE, ForeignKey
-from plurel.graph import AGGREGATES, COMPLETE, Edge, Foreign, Node, Recorded, Summary
+from plurel.graph import AGGREGATES, COMPLETE, Edge, Foreign, History, Node, Recorded, Summary
 from plurel.links import NodeLink, counted, distinct, joint_codes, matched, repeats
 from plurel.random import lane
 
@@ -118,9 +118,15 @@ class Run:
         parents = {parent: self.latents[table][parent] for parent in node.parents}
         return node.evaluate(parents, exogenous, across)
 
-    def resolve(self, table: str, tail: Foreign | Summary | Recorded) -> np.ndarray:
+    def resolve(self, table: str, tail: Foreign | Summary | Recorded | History) -> np.ndarray:
         """The array a tail the schema resolves contributes to `table`, one row per row of it."""
         n = self.rows[table]
+        if isinstance(tail, History):
+            time = self.schema.tables[table].time_column
+            times = self.recorded[table][time]
+            if np.isnan(times).any():
+                raise ValueError(f"a history of {table!r} needs every row's {time!r}, not blanks")
+            return tail.gather(self.latents[table][tail.node], self.links[table, tail.key], times)
         if isinstance(tail, Recorded):
             return filled(self.recorded[table][tail.column], tail, f"{table}.{tail.column}")[
                 :, None
@@ -212,7 +218,9 @@ class Run:
                 self.latents[table][fk.link.child],
                 self.latents[fk.parent][fk.link.parent],
             )
-            drawn = fk.link.between(child, parent, stream)
+            created = getattr(fk.link, "created", None)
+            when = {} if created is None else {"created": self.latents[fk.parent][created][:, 0]}
+            drawn = fk.link.between(child, parent, stream, **when)
         else:
             drawn = np.asarray(fk.link.sample(rows[table], rows[fk.parent], stream))
         if drawn.shape != (rows[table],) or not np.issubdtype(drawn.dtype, np.integer):
