@@ -699,7 +699,11 @@ class ForeignKey(Drawable):
     `created` names the parent's timestamp column, or a hidden node in epoch seconds, holding
     each row's creation time: a drawn link then points each row only at parents created at or
     before the time in this table's time column, and a row with no such parent, or no time,
-    raises."""
+    raises. `ended` names one more, each row's end of activity, after its creation: a parent is
+    closed to rows at or after it, except over spans of its own lifetime, counted from its end,
+    that it is back in, each with the chance in hidden node `returns`, drawn once per parent row
+    for every key that reads them; a row that comes when no parent is open raises, or with
+    `unmatched="null"` points at none."""
 
     parent: str
     link: Link | NodeLink = RandomLink()
@@ -712,6 +716,8 @@ class ForeignKey(Drawable):
     unique: bool | str | tuple[str, ...] = False
     unmatched: Literal["raise", "null"] = "raise"
     created: str | None = None
+    ended: str | None = None
+    returns: str | None = None
 
     @property
     def together(self) -> tuple[str, ...]:
@@ -738,10 +744,14 @@ class ForeignKey(Drawable):
                 "created gates the parents a link draws: no match, prefer, counts, unique, values"
                 " or tree link"
             )
+        if (self.ended is None) != (self.returns is None) or (self.ended and not self.created):
+            raise ValueError("ended and returns go together, and with created")
         if self.unmatched not in ("raise", "null"):
             raise ValueError('unmatched is "raise" or "null"')
-        if self.unmatched == "null" and not (self.match or self.unique) or self.unmatched == "null" and self.values is not None:  # fmt: skip
-            raise ValueError('unmatched="null" is for keys that match or are unique and drawn')
+        if self.unmatched == "null" and not (self.match or self.unique or self.ended) or self.unmatched == "null" and self.values is not None:  # fmt: skip
+            raise ValueError(
+                'unmatched="null" is for keys that match or are unique, or end, and are drawn'
+            )
         if self.fill is not None and not np.isfinite(self.fill):
             raise ValueError("fill must be finite")
         if self.values is not None:

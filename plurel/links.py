@@ -7,6 +7,7 @@ import pandas as pd
 from plurel.distributions import Distribution, Uniform
 
 AFFINITY_CELLS = 2**22
+RETURN_SPANS = 1024
 
 
 @runtime_checkable
@@ -50,10 +51,18 @@ def _check_counts(counts: tuple[int, ...]) -> None:
 
 @dataclass(frozen=True)
 class Gate:
-    """Per child row, how many parents of the creation order `born` are open to it."""
+    """Per child row, how many parents of the creation order `born` are open to it. With `ended`,
+    each parent's end of activity in creation order, a parent is closed to a row at or after its
+    end unless `back` holds for the span of its own lifetime, counted from its end, that the
+    row's time falls in, and a row that no parent with weight is open to points at none; `times`
+    are the rows' times and `life` the parents' lifetimes."""
 
     born: np.ndarray
     open: np.ndarray
+    times: np.ndarray | None = None
+    ended: np.ndarray | None = None
+    life: np.ndarray | None = None
+    back: np.ndarray | None = None
 
     @classmethod
     def every(cls, n_child: int, n_parent: int) -> "Gate":
@@ -61,18 +70,66 @@ class Gate:
         return cls(np.arange(n_parent), np.full(n_child, n_parent))
 
     @classmethod
-    def created(cls, times: np.ndarray, created: np.ndarray) -> "Gate":
-        """Each row open to the parents created at or before its time."""
+    def created(
+        cls,
+        times: np.ndarray,
+        created: np.ndarray,
+        ended: np.ndarray | None = None,
+        back: np.ndarray | None = None,
+    ) -> "Gate":
+        """Each row open to the parents created at or before its time and, with `ended` and
+        `back`, one row of return spans per parent, not ended by then or back in that span."""
         if np.isnan(times).any() or np.isnan(created).any():
             raise ValueError("a creation gate needs every row's time and every parent's creation")
         born = np.argsort(created, kind="stable")
-        gate = cls(born, np.searchsorted(created[born], times, side="right"))
-        if len(times) and gate.open.min() == 0:
+        open = np.searchsorted(created[born], times, side="right")
+        if len(times) and open.min() == 0:
             raise ValueError("a row comes before any parent it may point at is created")
-        return gate
+        if ended is None:
+            return cls(born, open)
+        finite = np.isfinite(ended).all() and (ended > created).all()
+        if back is None or back.shape[0] != len(created) or not finite:
+            raise ValueError(
+                "every parent ends at a finite time after its creation, with one row of returns"
+            )
+        life = (ended - created)[born]
+        return cls(born, open, times, ended[born], life, back[born])
+
+    def alive(self, rows: slice | np.ndarray) -> np.ndarray:
+        """Per row of `rows` and parent in creation order, whether it is open to the row."""
+        rows = np.arange(len(self.open))[rows]
+        return self.admits(rows[:, None], np.arange(len(self.born))[None, :])
+
+    def admits(self, rows: np.ndarray, ranks: np.ndarray) -> np.ndarray:
+        """Whether each parent, by its place in creation order, is open to the row beside it,
+        the two broadcast together."""
+        created = ranks < self.open[rows]
+        if self.ended is None:
+            return created
+        span = np.floor((self.times[rows] - self.ended[ranks]) / self.life[ranks])
+        spans = self.back.shape[1]
+        back = (span < spans) & self.back[ranks, np.clip(span, 0, spans - 1).astype(np.int64)]
+        return created & ((span < 0) | back)
+
+    def opens(self, rows: np.ndarray, parents: np.ndarray) -> np.ndarray:
+        """Whether each parent row, none for -1, is open to the child row beside it."""
+        ranks = np.empty(len(self.born), dtype=np.int64)
+        ranks[self.born] = np.arange(len(self.born))
+        return (parents >= 0) & self.admits(rows, ranks[parents])
 
     def pick(self, weights: np.ndarray, draws: np.ndarray, rows: slice | np.ndarray) -> np.ndarray:
         """The parents of `rows`, drawn by `weights`, one vector or one per row, among the open."""
+        if self.ended is not None:
+            rows = np.arange(len(self.open))[rows]
+            out = np.empty(len(rows), dtype=np.int64)
+            chunk = max(1, AFFINITY_CELLS // max(1, len(self.born)))
+            for start in range(0, len(rows), chunk):
+                part = slice(start, start + chunk)
+                held = weights[..., self.born] if weights.ndim == 1 else weights[part][:, self.born]
+                cdf = np.cumsum(held * self.alive(rows[part]), axis=-1)
+                drawn = _drawn(cdf, draws[part])
+                out[part] = np.where(drawn < 0, -1, self.born[drawn])
+            return out
         cdf = np.cumsum(weights[..., self.born], axis=-1)
         last = self.open[rows] - 1
         if cdf.ndim == 1:
@@ -85,6 +142,13 @@ class Gate:
         if cdf.ndim == 1:
             return self.born[np.searchsorted(cdf, target, side="right")]
         return self.born[(cdf <= target[:, None]).sum(1)]
+
+
+def _drawn(cdf: np.ndarray, draws: np.ndarray) -> np.ndarray:
+    """Per row of a cumulative `cdf`, the position its uniform draw falls in; -1 for a row of
+    no weight."""
+    total = cdf[:, -1]
+    return np.where(total > 0, (cdf <= (draws * total)[:, None]).sum(1), -1)
 
 
 def log_popularity(
@@ -315,8 +379,11 @@ class BurstLink:
         root = self.sources(n, rng)
         while not np.array_equal(deeper := root[root], root):
             root = deeper
+        repeated = picks[root]
+        lapsed = ~gate.opens(order, repeated)
+        repeated[lapsed] = picks[lapsed]
         out = np.empty(n, dtype=np.int64)
-        out[order] = picks[root]
+        out[order] = repeated
         return out
 
     def activity(self, n_parent: int, rng: np.random.Generator) -> np.ndarray:

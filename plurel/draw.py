@@ -11,7 +11,16 @@ import pandas as pd
 from plurel.columns import Column
 from plurel.declare import CODE, ForeignKey
 from plurel.graph import AGGREGATES, COMPLETE, Edge, Foreign, History, Node, Recorded, Summary
-from plurel.links import Gate, NodeLink, counted, distinct, joint_codes, matched, repeats
+from plurel.links import (
+    RETURN_SPANS,
+    Gate,
+    NodeLink,
+    counted,
+    distinct,
+    joint_codes,
+    matched,
+    repeats,
+)
 from plurel.random import lane
 
 
@@ -226,20 +235,35 @@ class Run:
             raise ValueError(f"link {column!r} must return one integer per child row")
         if len(drawn) and (drawn.min() < -1 or drawn.max() >= rows[fk.parent]):
             raise ValueError(f"link {column!r} points outside the parent table")
+        if fk.ended is not None and fk.unmatched == "raise" and (drawn < 0).any():
+            raise ValueError(
+                f"{int((drawn < 0).sum())} rows of {table!r} come when no parent of {column!r} is"
+                ' open: pass unmatched="null" to leave them pointing at nothing'
+            )
         indices = drawn.astype(np.int64)
         if fk.nullable:
             indices[stream.random(len(indices)) < fk.nullable] = -1
         return indices
 
     def gate(self, table: str, fk: ForeignKey) -> dict[str, Gate]:
-        """The creation gate a key's link draws through, if it has one."""
+        """The creation gate a key's link draws through, if it has one, with the parents' ends
+        and the spans they are back in, drawn once per parent table."""
         if fk.created is None:
             return {}
         times = self.recorded[table][self.schema.tables[table].time_column]
-        parent, created = self.schema.created(fk)
-        if isinstance(created, Recorded):
-            return {"gate": Gate.created(times, self.recorded[parent][created.column])}
-        return {"gate": Gate.created(times, self.latents[parent][created][:, 0])}
+        reads = [
+            self.recorded[parent][read.column]
+            if isinstance(read, Recorded)
+            else self.latents[parent][read][:, 0]
+            for parent, read in self.schema.created(fk)
+        ]
+        if fk.ended is None:
+            return {"gate": Gate.created(times, reads[0])}
+        created, ended, chance = reads
+        if not ((chance >= 0) & (chance <= 1)).all():
+            raise ValueError(f"returns {fk.returns!r} of {fk.parent!r} must be chances in [0, 1]")
+        draws = self.stream("returns", fk.parent, fk.returns).random((len(chance), RETURN_SPANS))
+        return {"gate": Gate.created(times, created, ended, draws < chance[:, None])}
 
     def given(self, table: str, column: str, fk: ForeignKey) -> np.ndarray:
         """Row positions in the parent of given key values; a blank points at nothing."""

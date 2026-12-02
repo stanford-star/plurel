@@ -4,6 +4,7 @@ import pytest
 import plurel.links as links
 from plurel.distributions import Pareto, Uniform
 from plurel.links import (
+    RETURN_SPANS,
     AffinityLink,
     BurstLink,
     Gate,
@@ -329,3 +330,32 @@ def test_every_link_points_each_row_only_at_parents_created_by_its_time():
         Gate.created(np.r_[np.nan, times], created)
     with pytest.raises(ValueError, match="no creation gate"):
         TreeLink().sample(400, 400, rng, Gate.every(400, 400))
+
+
+def test_every_link_points_after_a_parents_end_only_in_spans_it_is_back():
+    rng = np.random.default_rng(0)
+    times = np.sort(rng.uniform(0.0, 1e6, 3000))
+    created = np.r_[-1e6, rng.uniform(-5e5, 1e6, 399)]
+    ended = created + rng.lognormal(np.log(1e5), 1.0, 400)
+    back = rng.random((400, RETURN_SPANS)) < 0.1
+    gate = Gate.created(times, created, ended, back)
+    nodes = rng.normal(size=(3000, 2)), rng.normal(size=(400, 2))
+    drawn = {
+        "random": RandomLink().sample(3000, 400, rng, gate),
+        "hsbm": HSBMLink((2, 3), (2, 2), popularity=Pareto(2.5)).sample(3000, 400, rng, gate),
+        "affinity": AffinityLink("c", "p", 2.0).between(*nodes, rng, gate),
+        "burst": BurstLink("t", "r", 0.5, 0.8, 30.0).between(
+            times[:, None], nodes[1][:, :1], rng, gate
+        ),
+    }
+    for name, picks in drawn.items():
+        life = ended[picks] - created[picks]
+        span = np.floor((times - ended[picks]) / life).astype(int)
+        after = span >= 0
+        assert (times >= created[picks]).all(), name
+        assert back[picks[after], np.minimum(span[after], RETURN_SPANS - 1)].all(), name
+        assert (span < RETURN_SPANS).all() and 0.0 < after.mean() < 0.5, name
+    with pytest.raises(ValueError, match="finite time after its creation"):
+        Gate.created(times, created, created, back)
+    with pytest.raises(ValueError, match="one row of returns"):
+        Gate.created(times, created, ended, back[:5])

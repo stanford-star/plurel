@@ -529,7 +529,7 @@ class Schema:
             resolved += self.reads(keys[table, column].parent, edges)
         for (table, column), fk in keys.items():
             if fk.created is not None:
-                resolved += [(table, Recorded(self.tables[table].time_column)), self.created(fk)]
+                resolved += [(table, Recorded(self.tables[table].time_column)), *self.created(fk)]
         self.read = {(t, read.column) for t, read in resolved if isinstance(read, Recorded)}
         for (table, column), fk in keys.items():
             parents[table, Linked(column)] = self.link_reads(table, column, fk)
@@ -570,7 +570,7 @@ class Schema:
         if isinstance(fk.link, NodeLink):
             reads += [(table, fk.link.child), (fk.parent, fk.link.parent)]
         if fk.created is not None:
-            reads += [self.created(fk), (table, Recorded(self.tables[table].time_column))]
+            reads += [*self.created(fk), (table, Recorded(self.tables[table].time_column))]
         if (table, column) in self.choosers:
             node, edges = self.choosers[table, column]
             reads += [(fk.parent, parent) for parent in node.parents]
@@ -580,15 +580,19 @@ class Schema:
     def check_created(self, table: str, column: str, fk: ForeignKey) -> None:
         """A creation gate reads a timestamp column or a one-dimensional hidden node of the
         parent, and the time column of the child, which the link must not set."""
-        parent, created = self.tables[fk.parent], fk.created
-        if (
-            getattr(parent.columns.get(created), "kind", "timestamp") != "timestamp"
-            or getattr(parent.nodes.get(created), "dim", None) != 1
-        ):
-            raise ValueError(
-                f"{column!r} of {table!r} reads creation times from {created!r}, no timestamp"
-                f" column or one-dimensional hidden node of {fk.parent!r}"
-            )
+        parent = self.tables[fk.parent]
+        for name, timed in ((fk.created, True), (fk.ended, True), (fk.returns, False)):
+            column_kind = getattr(parent.columns.get(name), "kind", None)
+            if name is not None and (
+                getattr(parent.nodes.get(name), "dim", None) != 1
+                or column_kind is not None
+                and (not timed or column_kind != "timestamp")
+            ):
+                raise ValueError(
+                    f"{column!r} of {table!r} reads creation times, ends or returns from {name!r},"
+                    " no one-dimensional hidden node"
+                    f"{' or timestamp column' if timed else ''} of {fk.parent!r}"
+                )
         time = self.tables[table].time_column
         if time is None:
             raise ValueError(
@@ -601,10 +605,15 @@ class Schema:
                 f" orders its rows by the time column {time!r}"
             )
 
-    def created(self, fk: ForeignKey) -> Vertex:
-        """What a key's creation gate reads of the parent: a column's record or a node."""
+    def created(self, fk: ForeignKey) -> list[Vertex]:
+        """What a key's gate reads of the parent, a column's record or a node each: its creation
+        and, if given, end and returns."""
         parent = self.tables[fk.parent]
-        return fk.parent, Recorded(fk.created) if fk.created in parent.columns else fk.created
+        return [
+            (fk.parent, Recorded(name) if name in parent.columns else name)
+            for name in (fk.created, fk.ended, fk.returns)
+            if name is not None
+        ]
 
     def size(self, table: str) -> list[Vertex]:
         """The vertex a table's size waits on: the key that counts its rows, if one does."""

@@ -9,6 +9,19 @@ here.
 
 PluRel v2 is under active development toward a v2-alpha release.
 
+- **Moves draws** of `SchemaPrior`: entities arrive and leave. `ForeignKey` gains `ended` and
+  `returns`, with `created`: each parent row's end of activity and its chance of being back over
+  each span of its own lifetime after it, drawn once per parent row for every key that reads
+  them. The shared `Gate` then closes a parent to rows at or after its end, except in the spans
+  it is back in, for every link, and a `BurstLink` repeats an earlier row's parent only while it
+  is open; a row that no parent with weight is open to raises, or with `unmatched="null"`, as
+  the prior's keys set, points at none. `SchemaPrior` gives every
+  static table that event tables reference hidden nodes `created`, `ended` and `returns`, read
+  from its latents: about 30% to 60% of the rows created before the database's time span and 2%
+  to 20% after it, lognormal lifetimes of a median 0.05 to 2 times the span, and return chances
+  up to 0.01 to 0.3; its keys from event tables read them and take no inactive share. No column
+  records them, and such tables take no self-referential tree key, which orders rows by position,
+  not creation. Timed referenced tables keep their recorded time as each row's creation.
 - `split_timestamps` returns two strictly increasing midnights that leave train, validation and
   test rows each, the pair whose shares of rows at or after them come closest to the requested
   shares; it raises when the timestamped rows fall on fewer than three days. Before, a short

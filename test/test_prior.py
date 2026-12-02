@@ -25,6 +25,7 @@ from plurel.distributions import (
     TimeSeries,
     Uniform,
 )
+from plurel.draw import Run
 from plurel.graph import (
     REDUCTIONS,
     Foreign,
@@ -49,11 +50,12 @@ from plurel.graph import (
 )
 from plurel.io import create_database
 from plurel.layouts import Layered, ReverseRandomTree
-from plurel.links import AffinityLink, BurstLink, TreeLink
+from plurel.links import RETURN_SPANS, AffinityLink, BurstLink, TreeLink
 from plurel.prior import (
     CALENDARS,
     COUNTS,
     LEAST_ROWS,
+    LIFE,
     Choices,
     IntegersRange,
     LogIntegersRange,
@@ -63,6 +65,7 @@ from plurel.prior import (
     TablePrior,
     _grow,
 )
+from plurel.random import generator
 
 GROUPS = ("group", "subgroup")
 
@@ -729,7 +732,12 @@ def test_schema_prior_knobs_switch_cross_table_structure_off():
         assert all(fk.nullable == 0.0 for fk in bound(schema))
         assert all(fk.table != fk.parent for fk in bound(schema))
         frames = schema.sample(quiet.rows(schema, seed), seed=seed)
-        assert all(frames[fk.table][fk.column].notna().all() for fk in bound(schema))
+        lived = {(t, c) for (t, c), fk in schema.keys.items() if fk.ended is not None}
+        assert all(
+            frames[fk.table][fk.column].notna().all()
+            for fk in bound(schema)
+            if (fk.table, fk.column) not in lived
+        )
 
 
 def test_schema_prior_edge_cases():
@@ -751,7 +759,8 @@ def test_schema_prior_edge_cases():
     )
     for seed in range(12):
         schema = tiny.realize(seed)
-        assert sum(fk.table == fk.parent for fk in bound(schema)) == 1
+        assert not any(fk.table == fk.parent for fk in bound(schema))
+        assert all(fk.ended == "ended" for fk in schema.keys.values())
         for (table, name), edges in schema.crossings.items():
             scm = schema.tables[table]
             for tail in (edge.parent for edge in edges):
@@ -1068,3 +1077,30 @@ def test_event_tables_of_a_database_share_a_span_and_draw_their_own_volume():
                 assert rate.periods == seasons[0].periods and rate.peak <= 1.0 + 1e-9
                 seen += 1
     assert seen
+
+
+def test_schema_prior_links_rows_only_to_entities_alive_at_their_time():
+    prior, checked = SchemaPrior(**SMALL), 0
+    for seed in range(30):
+        schema = prior.realize(seed)
+        rows = prior.rows(schema, seed)
+        run = Run(schema, dict(rows), int(generator(seed).integers(2**63))).propagate({})
+        for (table, column), fk in schema.keys.items():
+            if fk.created is None:
+                continue
+            checked += 1
+            assert (fk.created, fk.ended, fk.returns) == ("created", "ended", "returns")
+            assert schema.tables[fk.parent].time_column is None
+            assert not set(LIFE) & set(schema.tables[fk.parent].columns)
+            links = run.links[table, column]
+            rows_, parents = np.flatnonzero(links >= 0), links[links >= 0]
+            times = run.recorded[table][schema.tables[table].time_column][rows_]
+            born, ended, chance = (run.latents[fk.parent][n][:, 0] for n in LIFE)
+            draws = run.stream("returns", fk.parent, "returns").random((len(born), RETURN_SPANS))
+            back = draws < chance[:, None]
+            span = np.floor((times - ended[parents]) / (ended - born)[parents]).astype(int)
+            after = span >= 0
+            assert (times >= born[parents]).all()
+            assert (span < RETURN_SPANS).all()
+            assert back[parents[after], span[after]].all()
+    assert checked >= 20
