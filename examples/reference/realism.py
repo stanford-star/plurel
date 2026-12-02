@@ -52,7 +52,7 @@ parser.add_argument("--dataset", default="rel-f1", help="a relbench name, Hub pa
 parser.add_argument("--generators", type=int, default=60)
 parser.add_argument("--self-test", action="store_true", help="a generated stand-in, no download")
 args = parser.parse_args()
-CODES = {"rel-f1": ("number",)}  # integer columns that name things rather than count them
+CODES = {"rel-f1": ("number",)}  # numeric columns that name things rather than count them
 TIME_BINS = 50
 ZERO_HEAVY = 0.1  # share of zeros that makes a numeric column zero-heavy
 COMPARED = (
@@ -88,13 +88,13 @@ SIZE_DEPENDENT = (
 )
 
 
-def kind(name: str, series: pd.Series, codes: tuple[str, ...]) -> str:
+def kind(name: str, series: pd.Series, coded: bool) -> str:
     if pd.api.types.is_datetime64_any_dtype(series):
         return "timestamp"
-    if not pd.api.types.is_numeric_dtype(series) or pd.api.types.is_bool_dtype(series):
+    if not pd.api.types.is_numeric_dtype(series) or pd.api.types.is_bool_dtype(series) or coded:
         return "categorical"
     integers = pd.api.types.is_integer_dtype(series)
-    return "categorical" if integers and (name.endswith("Id") or name in codes) else "numeric"
+    return "categorical" if integers and name.endswith("Id") else "numeric"
 
 
 def described(db: relbench.base.Database, codes: tuple[str, ...] = ()) -> dict:
@@ -107,7 +107,7 @@ def described(db: relbench.base.Database, codes: tuple[str, ...] = ()) -> dict:
             "primary_key": table.pkey_col,
             "time_column": table.time_col,
             "columns": {
-                c: {"kind": kind(c, table.df[c], codes)}
+                c: {"kind": kind(c, table.df[c], c in codes or f"{name}.{c}" in codes)}
                 for c in table.df
                 if c != table.pkey_col and c not in fkeys
             },
@@ -271,10 +271,17 @@ if args.self_test:
     stand_in_frames = stand_in.sample(small.rows(stand_in, 1000), seed=0)
     db = create_database(stand_in, stand_in_frames)
     expected = profile(stand_in_frames, stand_in.describe())
+    codes = tuple(
+        f"{name}.{c}"
+        for name, table in stand_in.tables.items()
+        for c, column in table.columns.items()
+        if getattr(column, "numbered", False)
+    )
 else:
     NAME, generators = Path(args.dataset.rstrip("/")).name, args.generators
+    codes = CODES.get(NAME, ())
     db = relbench.load_dataset(args.dataset).get_db(upto_test_timestamp=False)
-real_described = described(db, CODES.get(NAME, ()))
+real_described = described(db, codes)
 real_frames = {name: table.df for name, table in db.table_dict.items()}
 real = profile(real_frames, real_described)
 real_rules = rules(real_frames, real_described)
