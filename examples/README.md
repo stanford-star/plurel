@@ -13,19 +13,19 @@
   much a linear model and a gradient-boosted tree beat constant and per-parent baselines, with
   bootstrap intervals over parents or time blocks, difficulty bands, near-perfect targets
   explained by exact and near copies, and a shuffled-label control. It uses scikit-learn, which
-  relbench already requires, and runs in under a minute; `pixi run recipes` runs a quick
+  relbench already requires, and runs in under a minute; `pixi run analyses` runs a quick
   configuration (`PLUREL_QUICK=1`).
 - [`reference/`](reference/): generated data against real data. [`realism.py`](reference/realism.py)
   profiles a real relbench database (`rel-f1` by default) and 60 draws of `SchemaPrior` at its row
   counts with the measures of `diversity.py` (shared in [`analysis/_profile.py`](analysis/_profile.py))
   and more, checks the rules the generator authors, and reports where the real database falls
   among the draws, measure by measure. It downloads the dataset and runs in under a minute;
-  `pixi run recipes` runs only its `--self-test`, a generated stand-in with no download.
+  `pixi run analyses` runs only its `--self-test`, a generated stand-in with no download.
 - [`figures/`](figures/): [`decision_boundaries.py`](figures/decision_boundaries.py) draws the
   README's decision boundaries of tables from `TablePrior`, the class each cell of a grid over two
   numeric upstream nodes gets most often. It needs matplotlib, which plurel does not require but the
   pixi environment has: `pixi run python examples/figures/decision_boundaries.py --out boundaries.png`
-  runs in about a minute, and `pixi run recipes` draws one table (`PLUREL_QUICK=1`).
+  runs in about a minute, and `pixi run analyses` draws one table (`PLUREL_QUICK=1`).
 - [`generation/`](generation/): standalone v2 recipes that compose the generation API around a
   domain, each checking the relationships it declares. Each runs on its own from the installed
   package with embedded synthetic fixtures, no data or network:

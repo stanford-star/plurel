@@ -30,7 +30,7 @@ is printed, not asserted.
 
 Row counts are small, as in `diversity.py`, so this runs in about a minute single-threaded; the
 bands are those of these row counts, not of the prior's defaults. With PLUREL_QUICK=1, as
-`scripts/run_recipes.py` sets, it draws 1 database and 4 tables, with 40 boosting rounds instead of 100."""
+`pixi run analyses` sets, it draws 1 database and 4 tables, with 40 boosting rounds instead of 100."""
 
 import os
 import warnings
@@ -55,7 +55,7 @@ if not __debug__:
     raise SystemExit("the checks are assert statements, which python -O drops: run without -O")
 
 warnings.filterwarnings("ignore", category=ConvergenceWarning)
-QUICK = os.environ.get("PLUREL_QUICK") == "1"  # scripts/run_recipes.py sets it
+QUICK = os.environ.get("PLUREL_QUICK") == "1"  # pixi run analyses sets it
 DATABASES, TABLES = (1, 4) if QUICK else (8, 12)
 TABLE_ROWS, BLOCKS, ROUNDS = 1000, 20, 40 if QUICK else 100
 PRIOR = SchemaPrior(
