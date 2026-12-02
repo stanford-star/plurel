@@ -9,6 +9,14 @@ here.
 
 PluRel v2 is under active development toward a v2-alpha release.
 
+- **Moves draws** of `SchemaPrior`: observed columns read their parents directly. Two new knobs,
+  `readout_share` (default `Range(0.5, 1.0)`) and `readout_weight` (default
+  `LogRange(0.5, 2.0)`): that share of the columns that read drawn nodes, in a table with keys to
+  other tables, each add a node of their own gathered across a drawn key, a projection of a parent
+  node that the parent's columns read, at normal scores, half the time as it is and otherwise
+  through a non-decreasing transform, at that weight against the column's own value at normal
+  scores; a one-hot column's class scores shift along a drawn direction instead. The gathered term
+  reaches the column itself, not only hidden nodes that its sibling columns share.
 - **Moves draws** of `TablePrior` and `SchemaPrior`: narrow tables read small DAGs. A new knob,
   `node_column_ratio` (default 1.5), caps a table's drawn `node_count` at that many nodes per
   column, rounded up and no fewer than two, so the few columns of a narrow table share causes

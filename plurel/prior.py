@@ -193,6 +193,9 @@ CREATED_LATE = Range(0.02, 0.2)
 LIFETIME_SPAN = LogRange(0.05, 2.0)
 RETURN_CHANCE = LogRange(0.01, 0.3)
 LIFE = ("created", "ended", "returns")
+READOUT_TRANSFORMS = Choices(
+    ("identity", "tanh", "cube", "relu", "step"), (4.0, 1.0, 1.0, 1.0, 1.0)
+)
 
 
 def _ratio(numerator: np.ndarray, denominator: np.ndarray) -> np.ndarray:
@@ -1234,10 +1237,20 @@ def _wire(
     return chosen
 
 
+def _drawn(name: str) -> bool:
+    """Whether `name` is a drawn node of a table's DAG."""
+    return name[0] == "n" and name[1:].isdigit()
+
+
+def _read(scm: Table, names: list[str]) -> list[str]:
+    """The names among `names` that an observed column reads."""
+    read = {p for c in scm.columns if c in scm.nodes for p in scm.nodes[c].parents}
+    return [n for n in names if n in read]
+
+
 def _observed(scm: Table, names: list[str]) -> list[str]:
     """The names among `names` that an observed column reads, or all of them if none does."""
-    read = {p for c in scm.columns if c in scm.nodes for p in scm.nodes[c].parents}
-    return [n for n in names if n in read] or names
+    return _read(scm, names) or names
 
 
 def _anchor(scm: Table, rng: np.random.Generator) -> str | None:
@@ -1339,6 +1352,13 @@ class SchemaPrior:
             child into the parent.
         aggregate_count: Child node summaries fed into the parent per such key.
         aggregates: Aggregation a summary edge draws from.
+        readout_share: Share of the columns that read drawn nodes, in a table with keys to other
+            tables, that also read a parent directly: a drawn key gathers a node that the parent's
+            columns read, projected to one dimension and at normal scores, and the column adds it,
+            half the time as it is and otherwise through a non-decreasing transform, to its own
+            value at normal scores; a one-hot column's class scores shift along a drawn direction
+            instead.
+        readout_weight: Weight of that gathered term against the column's own value.
     """
 
     table_count: Range = LogIntegersRange(2, 20)
@@ -1379,6 +1399,8 @@ class SchemaPrior:
     aggregate_share: Range = Range(0.3, 1.0)
     aggregate_count: Range = IntegersRange(1, 3)
     aggregates: Choices = Choices(("count", "sum", "mean", "max", "min"))
+    readout_share: Range = Range(0.5, 1.0)
+    readout_weight: Range = LogRange(0.5, 2.0)
 
     def __post_init__(self) -> None:
         clusters = self.link_cluster_count.high**self.link_level_count.high
@@ -1524,8 +1546,11 @@ class SchemaPrior:
                 ]
                 count = self.gather_count.draw(rng)
                 _wire(scm, priors[name], crossings[name], tails, count, rng, readers)
+        sources = {name: _read(t, _gatherable(t, tainted[name])) for name, t in tables.items()}
         for name in sorted(lived):
             tables[name] = self.lives(tables[name], priors[name], anchors[name], span, rng)
+        for name in names:
+            tables[name] = self.readout(tables, name, keys[name], sources, rng)
         for name, column, _ in joined:
             fk = keys[name][column]
             if fk.parent in lived and name in timed:
@@ -1592,6 +1617,46 @@ class SchemaPrior:
             ),
         }
         return scm.like({**scm.table, **nodes})
+
+    def readout(
+        self,
+        tables: Mapping[str, Table],
+        name: str,
+        keys: Mapping[str, ForeignKey],
+        sources: Mapping[str, list[str]],
+        rng: np.random.Generator,
+    ) -> Table:
+        """The table `name` with its columns reading their parents across `keys`."""
+        scm = tables[name]
+        ups = [c for c, fk in keys.items() if fk.parent != name and sources[fk.parent]]
+        if not ups:
+            return scm
+        entries, share = dict(scm.table), self.readout_share.draw(rng)
+        for column_name, column in scm.columns.items():
+            parents = column.node.parents if isinstance(column, Column) else ()
+            if not parents or not all(_drawn(p) for p in parents) or rng.random() >= share:
+                continue
+            key = str(rng.choice(ups))
+            parent = keys[key].parent
+            source = str(rng.choice(sources[parent]))
+            d_in, dim = tables[parent].nodes[source].dim, column.node.dim
+            projection = weights(str(rng.choice(tuple(SAMPLERS))), d_in, 1, rng)
+            own, gathered = f"o_{column_name}", f"x_{column_name}"
+            entries[own] = column.node
+            entries[gathered] = Node(
+                MatrixEdge(Foreign(key, source), projection), noise=None, normal_scores=True
+            )
+            weight = self.readout_weight.draw(rng)
+            if dim > 1:
+                shift = MatrixEdge(gathered, weight * rng.normal(size=(1, dim)))
+                node = Node((ReadEdge(own, dim=dim), shift), noise=None, onehot=True)
+            else:
+                scored = f"z_{column_name}"
+                entries[scored] = Node(ReadEdge(own), noise=None, normal_scores=True)
+                term = LinearEdge(gathered, weight, READOUT_TRANSFORMS.draw(rng))
+                node = Node((ReadEdge(scored), term), noise=None)
+            entries[column_name] = replace(column, node=node)
+        return scm.like(entries)
 
     def timed(self, references: Mapping[str, list[str]], rng: np.random.Generator) -> set[str]:
         """The tables nothing references, and a `timed_share` of the others with all below them."""
