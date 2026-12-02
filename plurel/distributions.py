@@ -5,6 +5,7 @@ import numpy as np
 import pandas as pd
 
 BUSINESS_HOURS = (0.05,) * 7 + (0.5, 0.5) + (1.0,) * 9 + (0.5,) * 4 + (0.1,) * 2
+DAY, WEEK, YEAR = 86400.0, 7 * 86400.0, 365.2425 * 86400.0
 
 
 @runtime_checkable
@@ -297,6 +298,48 @@ class Cycle:
 
     def values(self, t: np.ndarray) -> np.ndarray:
         return self.scale * np.sin(2.0 * np.pi * self.periods * t + self.phase)
+
+
+@dataclass(frozen=True)
+class Seasonal:
+    """Cycles over calendar time, a sine per period in seconds, plus a step on days of the year."""
+
+    periods: tuple[float, ...] = ()
+    scales: tuple[float, ...] = ()
+    phases: tuple[float, ...] = ()
+    holidays: tuple[int, ...] = ()
+    holiday_scale: float = 0.0
+
+    def __post_init__(self) -> None:
+        if not len(self.periods) == len(self.scales) == len(self.phases):
+            raise ValueError("one scale and one phase per period")
+        if not np.isfinite([*self.periods, *self.scales, *self.phases, self.holiday_scale]).all():
+            raise ValueError("periods, scales and phases must be finite")
+        if any(p <= 0 for p in self.periods):
+            raise ValueError("periods must be positive")
+        if len(set(self.holidays)) < len(self.holidays) or any(
+            not isinstance(day, int | np.integer) or not 0 <= day <= 365 for day in self.holidays
+        ):
+            raise ValueError("holidays are distinct days of the year, 0 to 365 from January 1")
+        if bool(self.holidays) != (self.holiday_scale != 0):
+            raise ValueError("holidays need a nonzero holiday_scale, and it needs holidays")
+
+    @property
+    def peak(self) -> float:
+        """An upper bound of the values."""
+        return float(np.abs(self.scales).sum() + max(self.holiday_scale, 0.0))
+
+    def values(self, seconds: np.ndarray) -> np.ndarray:
+        """The season at each time in epoch seconds."""
+        seconds = np.asarray(seconds, dtype=float)
+        out = np.zeros(seconds.shape)
+        for period, scale, phase in zip(self.periods, self.scales, self.phases):
+            out += scale * np.sin(2.0 * np.pi * (seconds % period) / period + phase)
+        if self.holidays:
+            days = np.floor(seconds / DAY).astype(np.int64).astype("datetime64[D]")
+            day = (days - days.astype("datetime64[Y]").astype("datetime64[D]")).astype(np.int64)
+            out += self.holiday_scale * np.isin(day, self.holidays)
+        return out
 
 
 @dataclass(frozen=True)

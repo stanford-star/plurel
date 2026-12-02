@@ -6,6 +6,9 @@ import numpy as np
 from plurel.columns import DEFAULT_CALENDAR, Column
 from plurel.declare import Derived, ForeignKey, PrimaryKey
 from plurel.distributions import (
+    DAY,
+    WEEK,
+    YEAR,
     Affine,
     AutoRegressive,
     Ball,
@@ -24,6 +27,7 @@ from plurel.distributions import (
     Normal,
     Pareto,
     Poisson,
+    Seasonal,
     StudentT,
     TimeSeries,
     Trend,
@@ -45,6 +49,7 @@ from plurel.graph import (
     QuadraticEdge,
     QuantileEdge,
     ReadEdge,
+    SeasonEdge,
     SoftClusterEdge,
     Summary,
     TreeEdge,
@@ -104,6 +109,13 @@ DRIFTING_SHARE = 0.5
 DRIFT_REGIMES = LogIntegersRange(2, 12)
 DRIFT_EFFECT = LogRange(0.1, 1.0)
 CLOCK = TimeSeries(Trend(1.0, 1.0), Cycle(1.0, 0.0), AutoRegressive(0.0, 0.0))
+SEASON_PERIODS = (DAY, WEEK, YEAR / 12.0, YEAR)
+SEASON_SCALE = LogRange(0.2, 2.0)
+SEASON_HARMONICS = IntegersRange(1, 3)
+SEASON_EFFECT = LogRange(0.3, 3.0)
+HOLIDAY_SHARE = 0.5
+HOLIDAY_COUNT = LogIntegersRange(1, 12)
+HOLIDAY_SCALE = LogRange(0.5, 4.0)
 SPARSE_COLUMN_SHARE = Range(0.5, 0.8)
 SPARSE_OBSERVED = LogRange(0.01, 0.1)
 QUADRATIC_MAX_INPUTS = 20
@@ -601,6 +613,8 @@ class TablePrior:
             columns["group"] = self.group(nodes, rng)
         if time and self.root_series_share.high > 0 and rng.random() < DRIFTING_SHARE:
             self.drift(nodes, rng)
+        if time and self.root_series_share.high > 0:
+            self.seasons(nodes, rng)
         if time:
             columns["time"] = Column(Node(noise=self.time_calendars.draw(rng)), "timestamp")
         return Table({**nodes, **columns}, time_column="time" if time else None)
@@ -705,6 +719,48 @@ class TablePrior:
             regimes = QuantileEdge("clock", periods, rng.normal(0.0, effect, (k, dim)))
             trend = MatrixEdge("clock", rng.normal(0.0, effect, (1, dim)))
             nodes[name] = replace(nodes[name], edges=nodes[name].edges + (regimes, trend))
+
+    def seasons(self, nodes: dict[str, Node], rng: np.random.Generator) -> None:
+        """Make an event table seasonal: its time series and a share of its summing nodes, at least
+        one, read one season of each row's time, each along its own direction; a node that read
+        nothing keeps the season unstandardized."""
+        season = self.season(rng)
+        series = [
+            n for n, node in nodes.items() if n[0] == "n" and isinstance(node.noise, TimeSeries)
+        ]
+        reach, summing = GROUP_REACH.draw(rng), _summing(nodes)
+        drawn = [n for n in summing if n not in series and rng.random() < reach]
+        for name in series + drawn or [str(rng.choice(summing))]:
+            direction = rng.normal(0.0, SEASON_EFFECT.draw(rng), nodes[name].dim)
+            edge = SeasonEdge("time", season, tuple(float(d) for d in direction))
+            node = nodes[name]
+            nodes[name] = replace(
+                node, edges=node.edges + (edge,), standardize=bool(node.edges) and node.standardize
+            )
+
+    def season(self, rng: np.random.Generator) -> Seasonal:
+        """Cycles at a drawn subset of day, week, month and year, each with up to three harmonics
+        and a random phase, and half the time a step on a few days of the year."""
+        present = rng.random(len(SEASON_PERIODS)) < 0.5
+        present[rng.integers(len(SEASON_PERIODS))] = True
+        periods, scales = [], []
+        for period in np.asarray(SEASON_PERIODS)[present]:
+            scale = SEASON_SCALE.draw(rng)
+            for k in range(1, SEASON_HARMONICS.draw(rng) + 1):
+                periods.append(float(period / k))
+                scales.append(scale / k)
+        phases = tuple(float(p) for p in rng.uniform(0.0, 2.0 * np.pi, len(periods)))
+        if rng.random() >= HOLIDAY_SHARE:
+            return Seasonal(tuple(periods), tuple(scales), phases)
+        days = rng.choice(365, HOLIDAY_COUNT.draw(rng), replace=False)
+        sign = 1.0 if rng.random() < 0.5 else -1.0
+        return Seasonal(
+            tuple(periods),
+            tuple(scales),
+            phases,
+            tuple(int(d) for d in np.sort(days)),
+            sign * HOLIDAY_SCALE.draw(rng),
+        )
 
     def feedback(
         self,

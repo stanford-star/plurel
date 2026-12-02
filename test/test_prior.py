@@ -36,6 +36,7 @@ from plurel.graph import (
     QuadraticEdge,
     QuantileEdge,
     ReadEdge,
+    SeasonEdge,
     SoftClusterEdge,
     Summary,
     TreeEdge,
@@ -141,6 +142,7 @@ def test_table_prior_realizes_valid_diverse_tables():
         ForestEdge,
         FourierEdge,
         QuadraticEdge,
+        SeasonEdge,
         SoftClusterEdge,
         ProductEdge,
         QuantileEdge,
@@ -189,7 +191,7 @@ def test_table_prior_knobs_are_respected():
         roots = [
             m
             for n, m in scm.nodes.items()
-            if not m.parents and not m.onehot and n not in ("time", "g")
+            if n[0] == "n" and not m.onehot and not set(m.parents) - {"time", "clock", "g"}
         ]
         assert roots and all(isinstance(m.noise, TimeSeries) for m in roots)
         assert not any(
@@ -670,3 +672,39 @@ def test_event_tables_drift_along_a_clock_of_their_rows():
     static = TablePrior(root_series_share=Range(0.0, 0.0))
     assert not any("clock" in static.realize(seed, time=True).nodes for seed in range(20))
     assert not any("clock" in TablePrior().realize(seed).nodes for seed in range(20))
+
+
+def test_event_tables_are_seasonal_in_the_calendar_time_of_their_rows():
+    links = []
+    for seed in range(30):
+        scm = TablePrior().realize(seed, time=True)
+        readers = {
+            name: edge
+            for name, node in scm.nodes.items()
+            for edge in node.edges
+            if isinstance(edge, SeasonEdge)
+        }
+        assert readers and all(edge.parent == "time" for edge in readers.values())
+        series = [
+            n for n, node in scm.nodes.items() if n[0] == "n" and isinstance(node.noise, TimeSeries)
+        ]
+        assert set(series) <= set(readers)
+        alone = [n for n in series if len(scm.nodes[n].edges) == 1]
+        assert not any(scm.nodes[n].standardize for n in alone)
+        latents = scm.sample_with_latents(2000, seed=seed)[1]
+        name, edge = next(iter(readers.items()))
+        phase = edge.season.values(latents["time"][:, 0])
+        links.append(abs(np.corrcoef(phase, latents[name] @ np.asarray(edge.direction))[0, 1]))
+    assert np.median(links) > 0.2
+    for seed in range(4):
+        for scm in SchemaPrior().realize(seed).tables.values():
+            seasons = [
+                e for node in scm.nodes.values() for e in node.edges if isinstance(e, SeasonEdge)
+            ]
+            assert bool(seasons) == (scm.time_column is not None)
+            assert all(e.parent == scm.time_column for e in seasons)
+    static = TablePrior(root_series_share=Range(0.0, 0.0))
+    for seed in range(20):
+        for prior, time in ((static, True), (TablePrior(), False)):
+            nodes = prior.realize(seed, time=time).nodes.values()
+            assert not any(isinstance(e, SeasonEdge) for node in nodes for e in node.edges)

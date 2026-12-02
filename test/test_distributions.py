@@ -1,8 +1,12 @@
+from dataclasses import replace
+
 import numpy as np
 import pandas as pd
 import pytest
 
 from plurel.distributions import (
+    DAY,
+    WEEK,
     Affine,
     AutoRegressive,
     Ball,
@@ -21,12 +25,13 @@ from plurel.distributions import (
     Normal,
     Pareto,
     Poisson,
+    Seasonal,
     StudentT,
     TimeSeries,
     Trend,
     Uniform,
 )
-from plurel.graph import Node
+from plurel.graph import Node, SeasonEdge
 
 START = pd.Timestamp("2020-01-01")
 END = pd.Timestamp("2021-01-01")
@@ -100,6 +105,35 @@ def test_time_series_is_the_sum_of_its_parts():
     series = TimeSeries(Trend(2.0, 3.0), Cycle(2.0, 0.5), AutoRegressive(0.0, 0.0))
     expected = Trend(2.0, 3.0).values(t) + Cycle(2.0, 0.5).values(t)
     np.testing.assert_allclose(series.sample(100, np.random.default_rng(0)), expected)
+
+
+def test_seasonal_cycles_follow_calendar_time_and_holidays_their_days():
+    stamps = pd.date_range("1965-01-01", "2001-01-01", freq="7h")
+    seconds = ((stamps - pd.Timestamp(0)) / pd.Timedelta(seconds=1)).to_numpy()
+    plain = Seasonal((DAY, WEEK), (1.0, 0.5), (0.0, 1.0))
+    np.testing.assert_allclose(plain.values(seconds), plain.values(seconds + WEEK), atol=1e-9)
+    season = replace(plain, holidays=(0, 358), holiday_scale=3.0)
+    values = season.values(seconds)
+    holiday = (stamps.dayofyear == 1) | (stamps.dayofyear == 359)
+    np.testing.assert_allclose(values - plain.values(seconds), 3.0 * holiday)
+    assert values.max() <= season.peak
+    with pytest.raises(ValueError, match="one scale"):
+        Seasonal((DAY,), (), ())
+    with pytest.raises(ValueError, match="finite"):
+        Seasonal((np.nan,), (1.0,), (0.0,))
+    for holidays in ((366,), (1.5,), (3, 3)):
+        with pytest.raises(ValueError, match="days of the year"):
+            Seasonal(holidays=holidays, holiday_scale=1.0)
+    with pytest.raises(ValueError, match="nonzero"):
+        Seasonal(holidays=(3,))
+    with pytest.raises(ValueError, match="nonzero"):
+        Seasonal(holiday_scale=1.0)
+    edge = SeasonEdge("time", season, (1.0, -2.0))
+    np.testing.assert_allclose(edge.apply(seconds[:, None]), values[:, None] * [1.0, -2.0])
+    with pytest.raises(ValueError, match="one-wide"):
+        edge.apply(np.zeros((3, 2)))
+    with pytest.raises(ValueError, match="direction"):
+        SeasonEdge("time", season, ())
 
 
 def test_calendar_is_sorted_within_range_and_honors_zero_weights():
