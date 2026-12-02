@@ -931,14 +931,22 @@ def test_sparse_tables_coarse_high_cardinality_and_rare_event_columns_appear():
 
 
 def test_grouped_tables_shift_and_scale_nodes_by_the_nested_groups_their_columns_record():
-    grouped, nested, sloped = 0, 0, 0
+    grouped, nested, related, sloped = 0, 0, 0, 0
     for seed in range(80):
         scm = TablePrior().realize(seed, time=seed % 2 == 1)
         if "group" not in scm.columns:
             continue
         grouped += 1
         frame, latents = scm.sample_with_latents(800, seed=seed)
-        gains = [gain for n, node in scm.nodes.items() if n[0] == "w" for gain in node.edges[1:]]
+        products = [node.edges for n, node in scm.nodes.items() if n[0] == "w"]
+        assert all(edges[0].parent != "g" for edges in products)
+        gains = [gain for edges in products for gain in edges[1:]]
+        related += any(
+            edge.parent[0] in "nfw"
+            for n, node in scm.nodes.items()
+            if n[0] == "n" and node.op == "sum"
+            for edge in node.edges
+        )
         sloped += all(
             any(g.parent == "g" and g.probabilities == scm.columns[n].probabilities for g in gains)
             for n in GROUPS
@@ -962,7 +970,7 @@ def test_grouped_tables_shift_and_scale_nodes_by_the_nested_groups_their_columns
             within = pd.crosstab(codes["subgroup"], codes["group"]).gt(0).sum(axis=1)
             assert (within == 1).all()
         assert frame["group"].nunique() > 1
-    assert 5 < grouped < 40 and 0 < nested < grouped and sloped == grouped
+    assert 5 < grouped < 40 and 0 < nested < grouped and sloped == related > grouped / 2
 
 
 def test_event_tables_drift_along_a_clock_of_their_rows():

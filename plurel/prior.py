@@ -225,9 +225,15 @@ def _scale(
     gain: Callable[[int, float, np.random.Generator], Edge],
     rng: np.random.Generator,
 ) -> None:
-    """Scale a `share` of the edges into the summing nodes, at least one if any, each by its own
-    drawn `gain`, through a product node `w<node>_<edge>` that collects every gain on that edge."""
-    inputs = [(name, j) for name in _summing(nodes) for j in range(len(nodes[name].edges))]
+    """Scale a `share` of the edges into the summing nodes that do not read the group root, at
+    least one if any, each by its own drawn `gain`, through a product node `w<node>_<edge>` that
+    collects every gain on that edge."""
+    inputs = [
+        (name, j)
+        for name in _summing(nodes)
+        for j, edge in enumerate(nodes[name].edges)
+        if edge.parent != "g"
+    ]
     if not inputs:
         return
     drawn = [pair for pair in inputs if rng.random() < share]

@@ -9,6 +9,9 @@ here.
 
 PluRel v2 is under active development toward a v2-alpha release.
 
+- **Moves draws** of `TablePrior` and `SchemaPrior`: grouped tables only. Group and clock gains
+  scale only the edges into summing nodes that do not read the group root, so a subgroup's or
+  the clock's gain no longer scales a group's random effects in place of a slope.
 - **Moves draws** of `TablePrior` and `SchemaPrior`: a binned column's category shares are drawn
   from a Dirichlet around Zipf-like shares in a drawn order (was a flat Dirichlet), at a
   concentration of half to five times the categories, so one category leads more often and the
