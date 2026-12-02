@@ -5,6 +5,7 @@ import numpy as np
 import pandas as pd
 
 BUSINESS_HOURS = (0.05,) * 7 + (0.5, 0.5) + (1.0,) * 9 + (0.5,) * 4 + (0.1,) * 2
+CALENDAR_BATCH = 1_000_000
 DAY, WEEK, YEAR = 86400.0, 7 * 86400.0, 365.2425 * 86400.0
 
 
@@ -384,10 +385,18 @@ class TimeSeries:
 
 @dataclass(frozen=True)
 class Calendar:
+    """Epoch seconds over `[start, end]` weighted by weekday, hour and exp of `season`, from a daily
+    log rate rising by `growth` and wandering as a stationary `wander`, rounded down to `resolution`
+    from `start`."""
+
     start: pd.Timestamp
     end: pd.Timestamp
     weekday_weights: tuple[float, ...] = (1.0,) * 7
     hour_weights: tuple[float, ...] = BUSINESS_HOURS
+    growth: float = 0.0
+    wander: AutoRegressive | None = None
+    resolution: float | None = None
+    season: Seasonal | None = None
 
     def __post_init__(self) -> None:
         if self.start >= self.end:
@@ -397,16 +406,21 @@ class Calendar:
         for weights in (self.weekday_weights, self.hour_weights):
             if min(weights) < 0 or max(weights) <= 0:
                 raise ValueError("weights must be non-negative with a positive entry")
+        if not np.isfinite(self.growth):
+            raise ValueError("growth must be finite")
+        if self.resolution is not None and not 0.0 < self.resolution < np.inf:
+            raise ValueError("resolution must be positive seconds")
 
     def weights(self, seconds: np.ndarray) -> np.ndarray:
-        """The weight of each epoch second: its weekday's times its hour's."""
+        """The weight of each epoch second: its weekday's times its hour's times exp of its season."""
         whole = np.floor(seconds).astype(np.int64)
         weekday = np.asarray(self.weekday_weights)[(whole // 86400 + 3) % 7]
-        return weekday * np.asarray(self.hour_weights)[whole % 86400 // 3600]
+        weight = weekday * np.asarray(self.hour_weights)[whole % 86400 // 3600]
+        return weight if self.season is None else weight * np.exp(self.season.values(seconds))
 
     def sample(self, n: int, rng: np.random.Generator) -> np.ndarray:
-        """Sorted epoch seconds, uniform over the span and thinned by the weights: a draw is
-        kept with probability its weight over the largest weight."""
+        """Sorted epoch seconds, uniform within days drawn by their rate and thinned by the
+        weights: a draw is kept with probability its weight over the largest weight."""
         if n == 0:
             return np.empty(0)
         start, end = self.start.timestamp(), self.end.timestamp()
@@ -416,13 +430,38 @@ class Calendar:
                 raise ValueError("the calendar puts no weight on its span")
         weekday, hour = np.asarray(self.weekday_weights), np.asarray(self.hour_weights)
         top, typical = weekday.max() * hour.max(), weekday.mean() * hour.mean()
+        if self.season is not None:
+            top *= np.exp(self.season.peak)
+        rate = self.daily(rng)
+        lengths = np.minimum(end - start - 86400.0 * np.arange(len(rate)), 86400.0)
         kept, count = [], 0
         while count < n:
-            draws = int(1.1 * (n - count) * top / typical) + 16
-            seconds = rng.uniform(start, end, draws)
+            draws = min(int(1.1 * (n - count) * top / typical) + 16, CALENDAR_BATCH)
+            if not len(rate):
+                seconds = rng.uniform(start, end, draws)
+            else:
+                days = rng.choice(len(rate), draws, p=rate)
+                seconds = start + days * 86400.0 + rng.random(draws) * lengths[days]
             kept.append(seconds[rng.uniform(0.0, top, draws) < self.weights(seconds)])
             count += len(kept[-1])
-        return np.sort(np.concatenate(kept)[:n])
+        seconds = np.sort(np.concatenate(kept)[:n])
+        if self.resolution is None:
+            return seconds
+        return start + np.floor((seconds - start) / self.resolution) * self.resolution
+
+    def daily(self, rng: np.random.Generator) -> np.ndarray:
+        """Each day's share of the events, the last day's by its part in range; empty if flat."""
+        if self.growth == 0.0 and self.wander is None:
+            return np.empty(0)
+        span = (self.end - self.start).total_seconds() / 86400.0
+        days = int(np.ceil(span))
+        log = self.growth * np.linspace(0.0, 1.0, days)
+        if self.wander is not None:
+            rho, scale = self.wander.rho, self.wander.scale
+            settled = rng.normal(0.0, scale / np.sqrt(1.0 - rho**2)) * rho ** np.arange(1, days + 1)
+            log = log + settled + self.wander.sample(days, rng)
+        rate = np.exp(log - log.max()) * np.minimum(span - np.arange(days), 1.0)
+        return rate / rate.sum()
 
 
 CENTRAL = (0.005, 0.995)  # the quantiles a placed range spans

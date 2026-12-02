@@ -2,6 +2,7 @@ from dataclasses import replace
 from types import SimpleNamespace
 
 import numpy as np
+import pandas as pd
 import pytest
 
 from plurel.distributions import (
@@ -47,6 +48,7 @@ from plurel.graph import (
 from plurel.io import create_database
 from plurel.links import AffinityLink, BurstLink, TreeLink
 from plurel.prior import (
+    CALENDARS,
     Choices,
     IntegersRange,
     LogIntegersRange,
@@ -221,7 +223,7 @@ def test_table_prior_knobs_are_respected():
         assert all(len(c.categories) >= 5 for c in columns if c.kind == "categorical")
     single = TablePrior(node_count=IntegersRange(1, 1), column_count=IntegersRange(1, 1))
     scm = single.realize(0)
-    assert len(scm.hidden) <= 2 and not scm.nodes["n0"].parents
+    assert len(scm.hidden) <= 2 and set(scm.nodes["n0"].parents) <= {"g"}
     assert scm.sample(5, seed=0).shape[0] == 5
 
 
@@ -571,6 +573,9 @@ def test_schema_prior_edge_cases():
         schema.sample(tiny.rows(schema, seed), seed=seed)
     with pytest.raises(ValueError, match="clusters"):
         SchemaPrior(entity_row_count=IntegersRange(5, 10), activity_row_count=IntegersRange(5, 10))
+    early = replace(CALENDARS[0], end=CALENDARS[0].end - pd.Timedelta(days=1))
+    with pytest.raises(ValueError, match="share their end"):
+        SchemaPrior(table_prior=TablePrior(time_calendars=Choices((CALENDARS[0], early))))
 
 
 def test_binned_columns_feed_their_bins_back_to_the_children():
@@ -739,3 +744,21 @@ def test_event_tables_are_seasonal_in_the_calendar_time_of_their_rows():
         for prior, time in ((static, True), (TablePrior(), False)):
             nodes = prior.realize(seed, time=time).nodes.values()
             assert not any(isinstance(e, SeasonEdge) for node in nodes for e in node.edges)
+
+
+def test_event_tables_of_a_database_share_a_span_and_draw_their_own_volume():
+    prior, seen = SchemaPrior(**SMALL), 0
+    for seed in range(8):
+        schema = prior.realize(seed)
+        calendars = [scm.nodes["time"].noise for scm in schema.tables.values() if scm.time_column]
+        assert len({(c.start, c.end) for c in calendars}) == 1
+        assert all(c.wander is not None and np.isfinite(c.growth) for c in calendars)
+        for scm in schema.tables.values():
+            seasons = [
+                e.season for n in scm.nodes.values() for e in n.edges if isinstance(e, SeasonEdge)
+            ]
+            if scm.time_column and seasons:
+                rate = scm.nodes["time"].noise.season
+                assert rate.periods == seasons[0].periods and rate.peak <= 1.0 + 1e-9
+                seen += 1
+    assert seen
