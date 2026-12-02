@@ -80,7 +80,7 @@ from plurel.random import (
     Seed,
     generator,
 )
-from plurel.schema import Schema, Table
+from plurel.schema import Schema, Table, topological
 from plurel.weights import ELEMENTWISE, SAMPLERS, activation, power_law, weights
 
 WORKWEEK = (1.0,) * 5 + (0.3, 0.3)
@@ -163,6 +163,8 @@ BURST_MEMORY = LogRange(1.0, 1000.0)
 BURST_ON_SHARE = Range(0.3, 1.0)
 BURST_SWITCHING = LogRange(0.03, 1.0)
 ENTITY_EFFECT = LogRange(1.0, 4.0)
+REFERENCE_RATIO = LogRange(1.0, 100.0)
+LEAST_ROWS = 10
 AUTOREGRESSIVE_DECAY = Range(0.5, 0.99)
 POSITIVE = (
     Affine(LogNormal(), loc=1.0),
@@ -1172,7 +1174,9 @@ class SchemaPrior:
         table_count: Tables in the database.
         table_layouts: DAG generator for the table graph.
         table_prior: Prior of every table.
-        entity_row_count: Rows of a table that other tables reference.
+        entity_row_count: Most rows of a table that other tables reference. A table that static
+            tables reference has at most each one's rows over a ratio of 1 to 100 drawn per key,
+            and at least the rows its links need.
         activity_row_count: Rows of a table nothing references.
         link_level_count: Cluster levels of an HSBM link.
         link_cluster_count: Clusters per level on each side of an HSBM link.
@@ -1498,14 +1502,39 @@ class SchemaPrior:
         return name
 
     def rows(self, schema: Schema, seed: Seed = None) -> dict[str, int]:
+        """Rows per table, referencing tables first: event tables draw `activity_row_count`, and a
+        referenced table `entity_row_count`, scaled under its static referencers."""
         _, rng = generator(seed).spawn(2)
-        referenced = {fk.parent for (table, _), fk in schema.keys.items() if fk.parent != table}
-        return {
-            table: (self.entity_row_count if table in referenced else self.activity_row_count).draw(
-                rng
-            )
-            for table in schema.tables
-        }
+        referrers: dict[str, list[str]] = {table: [] for table in schema.tables}
+        for (table, _), fk in schema.keys.items():
+            if fk.parent != table:
+                referrers[fk.parent].append(table)
+        rows: dict[str, int] = {}
+        for table in topological({t: tuple(r) for t, r in referrers.items()}):
+            if not referrers[table]:
+                rows[table] = self.activity_row_count.draw(rng)
+                continue
+            scaled = [
+                int(rows[r] / REFERENCE_RATIO.draw(rng))
+                for r in referrers[table]
+                if schema.tables[r].time_column is None
+            ]
+            fewest = min([self.entity_row_count.draw(rng), *scaled])
+            rows[table] = max(fewest, self.least(schema, table))
+        return {table: rows[table] for table in schema.tables}
+
+    def least(self, schema: Schema, table: str) -> int:
+        """The rows `table` needs: `LEAST_ROWS`, the base clusters of its sides of HSBM links, and
+        the fewest entity rows when a burst link times rows into it."""
+        needs = [LEAST_ROWS]
+        for (child, _), fk in schema.keys.items():
+            if isinstance(fk.link, HSBMLink) and fk.parent == table:
+                needs.append(int(np.prod(fk.link.parent_clusters)))
+            if isinstance(fk.link, HSBMLink) and child == table:
+                needs.append(int(np.prod(fk.link.child_clusters)))
+            if isinstance(fk.link, BurstLink) and fk.parent == table:
+                needs.append(int(self.entity_row_count.low))
+        return max(needs)
 
     def link(self, rng: np.random.Generator) -> Link:
         if rng.random() < self.link_random_share.draw(rng):
