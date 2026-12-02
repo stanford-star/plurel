@@ -102,6 +102,7 @@ def standardize(x: np.ndarray) -> np.ndarray:
     if not len(x):
         return x
     centered = x - x.mean(0)
+    centered = centered - centered.mean(0)
     deviation = centered.std(0)
     return centered / np.where(deviation > 0.0, deviation, 1.0)
 

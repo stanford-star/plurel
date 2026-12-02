@@ -835,7 +835,7 @@ def test_a_key_with_ended_parents_raises_or_leaves_rows_empty_when_none_is_open(
             "back": Node(noise=None, bias=(0.0,)),
         }
     )
-    when = Column(Node(noise=Uniform(5.0, 20.0)), "timestamp")
+    when = Column(Node(noise=Uniform(-2.0, 20.0)), "timestamp")
     orders = Table({"when": when}, time_column="when")
     lives = dict(created="joined", ended="left", returns="back")
     rows = {"customers": 50, "orders": 400}
@@ -850,9 +850,12 @@ def test_a_key_with_ended_parents_raises_or_leaves_rows_empty_when_none_is_open(
             continue
         frames, latents = schema.sample_with_latents(rows, seed=0)
         times, ended = latents["orders"]["when"][:, 0], latents["customers"]["left"][:, 0]
+        joined = latents["customers"]["joined"][:, 0]
         picked = frames["orders"]["customer_id"]
         empty = picked.isna().to_numpy()
-        assert empty.any() and (times[empty] >= ended.min()).all()
+        early = times < joined.min()
+        assert early.any() and empty[early].all() and (times[empty & ~early] >= ended.min()).all()
+        assert (times[~empty] >= joined[picked[~empty].astype(int)]).all()
         assert (times[~empty] < ended[picked[~empty].astype(int)]).all()
     with pytest.raises(ValueError, match="ended and returns go together"):
         ForeignKey("customers", created="joined", ended="left")

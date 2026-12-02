@@ -83,9 +83,9 @@ class Gate:
             raise ValueError("a creation gate needs every row's time and every parent's creation")
         born = np.argsort(created, kind="stable")
         open = np.searchsorted(created[born], times, side="right")
-        if len(times) and open.min() == 0:
-            raise ValueError("a row comes before any parent it may point at is created")
         if ended is None:
+            if len(times) and open.min() == 0:
+                raise ValueError("a row comes before any parent it may point at is created")
             return cls(born, open)
         finite = np.isfinite(ended).all() and (ended > created).all()
         if back is None or back.shape[0] != len(created) or not finite:
