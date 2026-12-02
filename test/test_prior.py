@@ -107,6 +107,13 @@ def observed(scm, column):
     return 1.0 - column.missing
 
 
+def by_own_value(scm, column):
+    """Whether a prior table's column is blank in a block whose indicator reads a column."""
+    if not isinstance(column.missing, str):
+        return False
+    return scm.nodes[scm.nodes[column.missing].parents[0]].parents[0] in scm.columns
+
+
 def bound(schema):
     """Each key of the schema with the table and column holding it."""
     return [
@@ -338,7 +345,7 @@ def test_table_prior_caps_concat_widths():
 def test_missing_blocks_blank_their_columns_where_their_indicator_is_highest():
     always = Range(1.0, 1.0)
     prior = TablePrior(column_missing_share=always, column_missing_structured_share=always)
-    sizes, counts = [], set()
+    sizes, counts, owned = [], set(), 0
     for seed in range(20):
         scm = prior.realize(seed)
         frame, latents = scm.sample_with_latents(2000, seed=seed)
@@ -354,13 +361,16 @@ def test_missing_blocks_blank_their_columns_where_their_indicator_is_highest():
         for block, names in blocks.items():
             indicator = scm.nodes[block].parents[0]
             assert scm.nodes[indicator].dim == 1 and len(scm.nodes[indicator].parents) == 1
+            if by_own_value(scm, scm.columns[names[0]]):
+                assert scm.nodes[indicator].parents[0] == names[0]
+                owned += 1
             blank = frame[names].isna().to_numpy()
             assert (blank == blank[:, :1]).all()
             score = latents[indicator][:, 0]
             assert score[blank[:, 0]].min() >= score[~blank[:, 0]].max()
             assert abs(blank[:, 0].mean() - (1.0 - observed(scm, scm.columns[names[0]]))) < 0.01
             sizes.append(len(names))
-    assert max(sizes) > 5 and {1, 2, 3} <= counts
+    assert max(sizes) > 5 and {1, 2, 3} <= counts and owned > 2
 
 
 def test_columns_of_a_prior_table_read_distinct_slots():

@@ -9,6 +9,11 @@ here.
 
 PluRel v2 is under active development toward a v2-alpha release.
 
+- **Moves draws** of `TablePrior` and `SchemaPrior`: values missing because of the value itself.
+  Of the missingness blocks of `column_missing_structured_share`, a share drawn per table from 0
+  to one half have their indicator read the block's first column's own latent, along a drawn
+  direction plus noise, instead of a drawn node, so the whole block is blank where that column is
+  highest or lowest.
 - **Moves draws** of `TablePrior` and `SchemaPrior`: point-mass columns. A new knob,
   `column_point_mass_share` (default `Range(-0.3, 0.6)`, so some tables have none), gives that
   share of the numeric columns a point mass at zero, mixed into their drawn marginal at a weight
