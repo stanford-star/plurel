@@ -687,16 +687,19 @@ def test_grouped_tables_shift_nodes_by_the_group_their_column_records():
 
 
 def test_event_tables_drift_along_a_clock_of_their_rows():
-    drifting = 0
-    for seed in range(40):
+    for seed in range(20):
         scm = TablePrior().realize(seed, time=True)
-        if "clock" not in scm.nodes:
-            continue
-        drifting += 1
         frame, latents = scm.sample_with_latents(400, seed=seed)
         assert (np.diff(latents["clock"][:, 0]) > 0).all() and frame["time"].is_monotonic_increasing
-        assert any("clock" in node.parents for name, node in scm.nodes.items() if name[0] == "n")
-    assert 8 < drifting < 32
+        products = [name for name in scm.nodes if name[0] == "w"]
+        assert products
+        for name in products:
+            edge, gain = scm.nodes[name].local
+            assert scm.nodes[name].op == "product" and gain.parent == "clock"
+            scale = gain.apply(latents["clock"])
+            assert np.allclose(latents[name], edge.apply(latents[edge.parent]) * scale)
+            reader, j = name[1:].rsplit("_", 1)
+            assert scm.nodes[reader].edges[int(j)] == ReadEdge(name, dim=edge.dim)
     static = TablePrior(root_series_share=Range(0.0, 0.0))
     assert not any("clock" in static.realize(seed, time=True).nodes for seed in range(20))
     assert not any("clock" in TablePrior().realize(seed).nodes for seed in range(20))
