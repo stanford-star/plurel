@@ -9,6 +9,12 @@ here.
 
 PluRel v2 is under active development toward a v2-alpha release.
 
+- **Moves draws** of `TablePrior` and `SchemaPrior`: the columns of a missingness block go missing
+  together. Each column of a block takes a rate within one logit of the rate its first column
+  draws from `column_missing_rate` (`BLOCK_RATE_SPREAD`), so their nested blank rows largely
+  overlap, and may fall slightly outside that range; `column_missing_structured_share`
+  defaults to `Range(0.6, 1.0)`, up from `Range(0.3, 1.0)`; and one table in fifty is sparse
+  (`SPARSE_TABLE_SHARE`), down from one in twenty.
 - **Moves draws** of `SchemaPrior`: a column's readout reads a term its sibling columns do not
   share. The term a column adds across a key is a fresh root of the parent, which one drawn
   one-dimensional parent column records at normal scores, weighted as a readout, and which no other

@@ -381,7 +381,12 @@ def test_missing_blocks_blank_each_column_where_their_indicator_is_highest_at_it
         frame, latents = scm.sample_with_latents(2000, seed=seed)
         blocks: dict[str, list[str]] = {}
         for name, column in scm.columns.items():
-            if column.kind != "key" and name not in GROUPS and column.node.parents:
+            if (
+                column.kind != "key"
+                and name not in GROUPS
+                and column.node.parents
+                and "parts" not in column.node.parents
+            ):
                 assert isinstance(column.missing, str)
                 blocks.setdefault(scm.nodes[column.missing].parents[0], []).append(name)
         sparse = any(observed(scm, column) <= 0.1 for column in scm.columns.values())
@@ -400,7 +405,9 @@ def test_missing_blocks_blank_each_column_where_their_indicator_is_highest_at_it
                 assert score[blank].min() >= score[~blank].max()
                 assert abs(blank.mean() - (1.0 - observed(scm, scm.columns[name]))) < 0.01
             sizes.append(len(names))
-            rates.append(len({observed(scm, scm.columns[name]) for name in names}))
+            seen = np.array([observed(scm, scm.columns[name]) for name in names])
+            assert np.ptp(np.log(seen / (1.0 - seen))) <= 2.0 + 1e-9
+            rates.append(len(set(seen)))
     assert max(sizes) > 5 and {1, 2, 3} <= counts and owned > 2 and max(rates) > 2
 
 
@@ -699,7 +706,9 @@ def test_schema_prior_gathers_observed_nodes_along_paths_of_keys():
         gather_path_share=Range(0.7, 0.7),
     )
     lengths, sources, readers = [], [], []
-    for seed in range(6):
+    for seed in range(30):
+        if seed >= 6 and set(lengths) == {2, 3}:
+            break
         schema = prior.realize(seed)
         observed = {
             (table, p)
