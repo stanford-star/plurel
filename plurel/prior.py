@@ -117,7 +117,7 @@ HIGH_CARDINALITY = LogIntegersRange(200, 2000)
 ZIPF_EXPONENT = Range(0.5, 1.5)
 SHARE_CONCENTRATION = LogRange(0.5, 5.0)
 SHARE_FLOOR = 0.05
-SPARSE_TABLE_SHARE = 0.05
+SPARSE_TABLE_SHARE = 0.02
 GROUPED_SHARE = 0.25
 GROUP_COUNT = LogIntegersRange(5, 500)
 GROUP_REACH = Range(0.2, 0.8)
@@ -156,6 +156,7 @@ HOLIDAY_SCALE = LogRange(0.5, 4.0)
 SPARSE_COLUMN_SHARE = Range(0.5, 0.8)
 SPARSE_OBSERVED = LogRange(0.01, 0.1)
 MISSING_BLOCKS = IntegersRange(1, 3)
+BLOCK_RATE_SPREAD = 1.0
 OWN_VALUE_SHARE = Range(0.0, 0.5)
 QUADRATIC_MAX_INPUTS = 20
 FEEDBACK_MODES = ("identity", "index", "center", "function")
@@ -553,16 +554,18 @@ class TablePrior:
         column_coded_share: Share of the binned columns, the `group` column among them, recorded
             as numbers: distinct integer codes in random order, up to a hundred times as spread as
             the categories.
-        column_missing_rate: Missing rate of a column that has missingness, up to mostly empty.
+        column_missing_rate: Missing rate of a column that has missingness, up to mostly empty;
+            a block's columns instead take rates within one logit of its first column's draw.
         column_missing_share: Share of the columns that have missingness; past 0 it puts mass on
-            tables with none. One table in twenty is sparse instead, unless missingness is off:
+            tables with none. One table in fifty is sparse instead, unless missingness is off:
             half to four fifths of its columns are one block observed in 1% to 10% of the rows.
         column_missing_structured_share: Share of those columns that join one of one to three
             blocks instead of going missing at random: each column of a block is blank where an
-            indicator node reading a drawn node is highest, at its own rate, so the blank rows of a
-            block's columns nest. Up to half of the blocks, a share drawn per table, go missing by
-            their first column's own value instead: the indicator reads that column's latent along
-            a drawn direction, so the block is blank where the column is high or low.
+            indicator node reading a drawn node is highest, at its own rate within one logit of a
+            rate the block draws, so the blank rows of a block's columns nest and largely overlap.
+            Up to half of the blocks, a share drawn per table, go missing by their first column's
+            own value instead: the indicator reads that column's latent along a drawn direction, so
+            the block is blank where the column is high or low.
         column_derived_share: Share of the numeric columns, copies included and irrelevant ones
             not, that get a derived column besides `column_count`, below 1; past 0 it puts mass on
             tables with none. A third are rank copies, the column's latent plus a little noise, on
@@ -676,7 +679,7 @@ class TablePrior:
     column_coded_share: Range = Range(0.0, 1.0)
     column_missing_rate: Range = LogRange(0.01, 0.95)
     column_missing_share: Range = Range(-5.0, 0.6)
-    column_missing_structured_share: Range = Range(0.3, 1.0)
+    column_missing_structured_share: Range = Range(0.6, 1.0)
     column_derived_share: Range = Range(-0.3, 0.6)
     column_simplex_share: float = 0.02
     time_calendars: Choices = Choices(CALENDARS)
@@ -753,6 +756,7 @@ class TablePrior:
             SPARSE_COLUMN_SHARE.draw(rng) if allowed and rng.random() < SPARSE_TABLE_SHARE else 0.0
         )
         blocks: dict[int, str] = {}
+        rates: dict[int, float] = {}
         if sparse:
             indicator = self.indicator(nodes, self.driver(dims, rng), rng)
             scarce = self.cut(nodes, indicator, 1.0 - SPARSE_OBSERVED.draw(rng))
@@ -775,6 +779,9 @@ class TablePrior:
                 missing = self.column_missing_rate.draw(rng)
                 if not unread and rng.random() < self.column_missing_structured_share.draw(rng):
                     j = int(rng.integers(count))
+                    logit = rates.setdefault(j, float(np.log(missing / (1.0 - missing))))
+                    logit += rng.uniform(-BLOCK_RATE_SPREAD, BLOCK_RATE_SPREAD)
+                    missing = float(1.0 / (1.0 + np.exp(-logit)))
                     if j not in blocks and rng.random() < own:
                         owned = j
                     elif j not in blocks:
