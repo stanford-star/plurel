@@ -1,5 +1,6 @@
 from collections.abc import Mapping
 from dataclasses import dataclass, field
+from numbers import Real
 from typing import Literal
 
 import numpy as np
@@ -39,6 +40,7 @@ class Column:
     zeros: tuple[float, float] | None = None
     fit_shares: tuple[float, ...] | None = None
     by_level: tuple[str, tuple[tuple[object, float, float], ...]] | None = None
+    numbered: bool = False
 
     def __post_init__(self) -> None:
         if self.kind is None:
@@ -53,6 +55,14 @@ class Column:
             low, high = self.clip
             if (low is None and high is None) or (None not in self.clip and not low < high):
                 raise ValueError("clip is a low and a higher high; one may be None")
+        if self.numbered and (self.kind != "categorical" or self.values is not None):
+            raise ValueError("a numbered column is a drawn categorical column")
+        if self.numbered and (
+            not all(isinstance(c, Real) and not isinstance(c, bool) for c in self.categories or ())
+            or not np.isfinite(levels := np.asarray(self.categories, dtype=float)).all()
+            or len(set(levels)) != len(levels)
+        ):
+            raise ValueError("a numbered column has distinct finite numbers for categories")
         if self.zeros is not None and not 0.0 < self.zeros[0] < 1.0:
             raise ValueError("zeros is a share of the rows in (0, 1)")
         if self.missing_by is not None:
@@ -143,7 +153,11 @@ class Column:
 
     def unblanked(self, latent: np.ndarray, rng: np.random.Generator) -> pd.Series:
         if self.kind == "categorical":
-            return pd.Series(pd.Categorical.from_codes(self.codes(latent), list(self.categories)))
+            codes = self.codes(latent)
+            if self.numbered:
+                levels = np.asarray(self.categories, dtype=float)
+                return pd.Series(np.where(codes < 0, np.nan, levels[codes]))
+            return pd.Series(pd.Categorical.from_codes(codes, list(self.categories)))
         return pd.Series(self.shaped(latent[:, 0], rng))
 
     def blanked(

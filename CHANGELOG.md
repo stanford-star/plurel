@@ -9,6 +9,12 @@ here.
 
 PluRel v2 is under active development toward a v2-alpha release.
 
+- **Moves draws** of `TablePrior` and `SchemaPrior`: integer-valued columns. Numeric columns may
+  take count marginals (Poisson and negative binomial at means from 1 to about 100, and uniform
+  integers), and a new knob, `column_coded_share`, records a share of the binned columns, the
+  `group` column among them, as numbers: distinct integer codes in random order, as product ids
+  or binned levels are often stored, so their order and spacing carry nothing. New column option:
+  `Column(numbered=True)` records a categorical column with number categories in a numeric column.
 - **Moves draws** of `TablePrior` and `SchemaPrior`: missingness comes in blocks. Structured
   missing columns join one of one to three blocks per table, each a two-class node cutting an
   indicator node at the block's rate, so a block's columns are blank on the same rows, as sparse

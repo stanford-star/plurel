@@ -63,6 +63,7 @@ PRIOR = SchemaPrior(
 )
 RECORDED = ("numeric", "categorical", "timestamp")
 TRAIN, RESAMPLES, CONTROLS = 0.7, 300, 10 if QUICK else 30
+MIN_LABELLED = 30  # fewer labelled rows than this make no task to split
 BANDS = ("no signal", "hard", "moderate", "easy", "trivial")
 EDGES = (0.1, 0.4, 0.8)
 NEAR_PERFECT = 0.02  # learner loss under this share of the constant baseline's
@@ -155,7 +156,10 @@ def tasks(name: str, frames: dict, described: dict, rng: np.random.Generator) ->
             candidates = [
                 c
                 for c in own
-                if info["columns"][c]["kind"] == kind and c != time and own[c].nunique() > 1
+                if info["columns"][c]["kind"] == kind
+                and c != time
+                and own[c].nunique() > 1
+                and own[c].count() >= MIN_LABELLED
             ]
             if not candidates:
                 continue

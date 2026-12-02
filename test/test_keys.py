@@ -16,6 +16,8 @@ from plurel import (
     Table,
     Uniform,
 )
+from plurel.columns import Column
+from plurel.graph import Node
 from plurel.links import counted, distinct, matched
 
 REGIONS = ("north", "south", "east")
@@ -206,6 +208,20 @@ def test_a_counted_table_can_be_the_parent_of_more_counts():
         ),
         (lambda: Table({"k": ForeignKey("p", match={"x": "x"}), "x": Numeric()}), "categorical"),
         (lambda: clinics(match={"region": "capacity"}), "no categorical"),
+        (
+            lambda: Schema(
+                {
+                    "p": Table({"id": PrimaryKey(), "x": Categorical(REGIONS)}),
+                    "c": Table(
+                        {
+                            "k": ForeignKey("p", match={"x": "x"}),
+                            "x": Column(Node(), categories=(1, 2, 3), numbered=True),
+                        }
+                    ),
+                }
+            ),
+            "only one of them",
+        ),
         (lambda: clinics(prefer={("capacity", "region"): 1.0}), "no products"),
         (lambda: clinics(prefer={"nothing": 1.0}), "no columns of"),
         (

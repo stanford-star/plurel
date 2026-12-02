@@ -1,3 +1,5 @@
+from dataclasses import replace
+
 import numpy as np
 import pandas as pd
 import pytest
@@ -37,6 +39,12 @@ def test_column_validation():
         {"kind": "categorical", "categories": CATEGORIES, "binning": (1.0, 0.0)},
         {"kind": "categorical", "categories": CATEGORIES, "binning": "kmeans"},
         {"kind": "categorical", "categories": CATEGORIES, "marginal": Uniform()},
+        {"kind": "categorical", "categories": CATEGORIES, "numbered": True},
+        {"kind": "categorical", "categories": (True, False), "numbered": True},
+        {"kind": "categorical", "categories": (np.nan, 1.0), "numbered": True},
+        {"kind": "categorical", "categories": (2**53, 2**53 + 1), "numbered": True},
+        {"categories": (1, 2), "numbered": True, "values": pd.Series([1, 2])},
+        {"numbered": True},
     ):
         with pytest.raises(ValueError):
             Column(NODE, **kwargs)
@@ -69,6 +77,12 @@ def test_categorical_columns_bin_a_latent_or_read_a_one_hot_node(latent):
     assert counts.index.categories.dtype == np.int64 and abs(counts[0] - 0.2 * N) <= 1
     far = observe(normal, 100.0 + 50.0 * latent).value_counts(normalize=True)
     assert all(abs(far[c] - p) < 0.01 for c, p in zip(CATEGORIES, PROBABILITIES))
+    numbered = observe(replace(coded, categories=(7, 30, 2), numbered=True, missing=0.1), latent)
+    assert numbered.dtype == float and set(numbered.dropna()) == {7.0, 30.0, 2.0}
+    assert numbered.isna().any()
+    np.testing.assert_array_equal(
+        numbered.notna(), observe(replace(coded, missing=0.1), latent).notna()
+    )
     ties = observe(coded, np.repeat([0.0, 1.0], [int(0.9 * N), N - int(0.9 * N)])[:, None])
     assert ties.nunique() > 1
     fixed = Column(NODE, "categorical", categories=CATEGORIES, binning=(-10.0, 10.0))
