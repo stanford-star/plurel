@@ -89,7 +89,10 @@ OUTLIERS = Mixture((Normal(), Normal(0.0, 8.0)), (0.97, 0.03))
 COARSE = (Grid(2), Grid(3), Grid(5, 0.5), Grid(8, 0.25))
 HEAVY = (StudentT(1.0), LogNormal(0.0, 2.0))
 FLAT = (Mixture((Normal(-1.5, 0.5), Normal(1.5, 0.5))), Beta(0.5, 0.5))
-HIGH_CARDINALITY_SHARE = 0.1
+HIGH_CARDINALITY_SHARE = 0.01
+BINARY_SHARE = 0.4
+RARE_SHARE = 0.03
+RARE_TOP = Range(0.95, 0.999)
 HIGH_CARDINALITY = LogIntegersRange(200, 2000)
 ZIPF_EXPONENT = Range(0.5, 1.5)
 SPARSE_TABLE_SHARE = 0.05
@@ -127,6 +130,27 @@ COPY_NOISE = LogRange(0.01, 0.3)
 
 def _ratio(numerator: np.ndarray, denominator: np.ndarray) -> np.ndarray:
     return numerator / denominator
+
+
+def _zipf(k: int, rng: np.random.Generator) -> np.ndarray:
+    """Zipf-like shares of `k` levels in a drawn order."""
+    sizes = np.arange(1, k + 1) ** -ZIPF_EXPONENT.draw(rng)
+    return rng.permutation(sizes / sizes.sum())
+
+
+def _levels(count: Range, rng: np.random.Generator) -> int:
+    """Levels of a categorical node or binned column: two, a binary flag, at `BINARY_SHARE` when
+    `count` can draw two, else drawn from `count`."""
+    return 2 if count.low == 2 and rng.random() < BINARY_SHARE else count.draw(rng)
+
+
+def _shares(k: int, rare: bool, rng: np.random.Generator) -> np.ndarray:
+    """Shares of a binned column's levels: flat Dirichlet, or if `rare`, at `RARE_SHARE`, a rare
+    event, one level holding 95% to 99.9% of the rows and the others splitting the rest."""
+    if not rare or rng.random() >= RARE_SHARE:
+        return rng.dirichlet(np.ones(k))
+    top = RARE_TOP.draw(rng)
+    return rng.permutation(np.append((1.0 - top) * rng.dirichlet(np.ones(k - 1)), top))
 
 
 def _linear(prior, parent: str, d_in: int, d_out: int, rng: np.random.Generator) -> Edge:
@@ -320,11 +344,15 @@ class TablePrior:
             reduces them with sum instead. Concat widths compound through a DAG with several
             paths (thousands at 16 nodes). None leaves them unbounded.
         node_categorical_share: Share of the nodes that are categorical, one-hot nodes.
-        node_class_count: Classes of a categorical node, and levels of a lookup edge.
+        node_class_count: Classes of a categorical node, and levels of a lookup edge; from at
+            least two. While it can draw two, four categorical nodes in ten take two outright, so
+            about half are binary.
         node_class_temperature: Softmax temperature of a categorical node with parents in its table
-            over its unit-scale scores: near zero takes the argmax, 1 is mostly noise. A categorical
-            root draws its class from the softmax of its bias, at 1, also when crossing edges reach
-            it.
+            over its unit-scale scores: near zero takes the argmax, 1 is mostly noise. Its bias,
+            Zipf-like log shares in a drawn order plus normal jitter, is scaled by the temperature,
+            so one class tends to lead and every class keeps the same odds against the noise at any
+            temperature. A categorical root draws its class from the softmax of its bias, at 1,
+            also when crossing edges reach it.
         node_ops: Reduction over the edges of a numeric node with several parents.
         node_noise_shapes: Unit-scale shape of a numeric node's noise: normal, heavier-tailed
             (Laplace, Student-t) or skewed (a centred gamma); ``node_noise_std`` scales it.
@@ -363,11 +391,14 @@ class TablePrior:
         column_binned_share: Share of the numeric columns that are binned into categories instead;
             past 0 or 1 it puts mass on tables with no binned column or only binned ones. While
             positive, a quarter of the tables also get a `group` column, besides `column_count`.
-        column_bin_count: Categories of a binned column; one in ten binned columns has 200 to
-            2,000 categories of Zipf-like shares instead. Three times in four, the first binned
-            column of a node feeds its bin back: the node's children read each row's bin, as its
-            index, a center along a drawn direction or a random function of that center, instead
-            of the node.
+        column_bin_count: Categories of a binned column, from at least two; one binned column in
+            a hundred has 200 to 2,000 categories of Zipf-like shares instead. While it can draw
+            two, four in ten of the rest take two outright, so about half are binary flags. Three
+            in a hundred of the rest without missingness are rare events: a category holds 95% to
+            99.9% of the rows.
+            Three times in four, the first binned column of a node feeds its bin back: the node's
+            children read each row's bin, as its index, a center along a drawn direction or a
+            random function of that center, instead of the node.
         column_missing_rate: Missing rate of a column that has missingness.
         column_missing_share: Share of the columns that have missingness. One table in twenty is
             sparse instead, unless missingness is off: half to four fifths of its columns are observed in 1% to 10% of the
@@ -478,6 +509,8 @@ class TablePrior:
     time_calendars: Choices = Choices(CALENDARS)
 
     def __post_init__(self) -> None:
+        if min(self.node_class_count.low, self.column_bin_count.low) < 2:
+            raise ValueError("node_class_count and column_bin_count start at two")
         weights = self.edge_families.weights or (1.0,) * len(self.edge_families.values)
         weighted = {family for family, w in zip(self.edge_families.values, weights) if w > 0}
         if weighted <= set(FITS):
@@ -508,7 +541,7 @@ class TablePrior:
                 if sum(dims[p] for p in parents[i]) > self.node_max_width:
                     ops[i] = "sum"
             if categorical[i]:
-                dims.append(self.node_class_count.draw(rng))
+                dims.append(_levels(self.node_class_count, rng))
             elif ops[i] == "concat":
                 dims.append(sum(dims[p] for p in parents[i]))
             else:
@@ -584,9 +617,12 @@ class TablePrior:
     ) -> Node:
         if categorical[i]:
             edges = tuple(self.edge(f"n{p}", dims[p], dims[i], True, rng) for p in sources)
-            bias = tuple(rng.normal(0.0, 0.5, dims[i]))
-            noise = Gumbel(scale=self.node_class_temperature.draw(rng) if sources else 1.0)
-            return Node(edges, bias=bias, onehot=True, noise=noise, normal_scores=True)
+            scale = self.node_class_temperature.draw(rng) if sources else 1.0
+            tilt = np.log(_zipf(dims[i], rng))
+            bias = tuple(scale * (rng.normal(0.0, 0.5, dims[i]) + tilt))
+            return Node(
+                edges, bias=bias, onehot=True, noise=Gumbel(scale=scale), normal_scores=True
+            )
         if not sources:
             series = time and rng.random() < self.root_series_share.draw(rng)
             noise = self.series(rng) if series else self.root(dims[i], rng)
@@ -638,8 +674,7 @@ class TablePrior:
         """Make the table grouped: a group root whose levels a `group` column records, with Zipf-like
         group sizes, and a share of the summing nodes, at least one, shifted by a random effect per group."""
         k = GROUP_COUNT.draw(rng)
-        sizes = np.arange(1, k + 1) ** -ZIPF_EXPONENT.draw(rng)
-        probabilities = tuple(float(p) for p in rng.permutation(sizes / sizes.sum()))
+        probabilities = tuple(float(p) for p in _zipf(k, rng))
         nodes["g"] = Node(dim=1, standardize=True)
         reach, effect = GROUP_REACH.draw(rng), GROUP_EFFECT.draw(rng)
         summing = _summing(nodes)
@@ -778,11 +813,10 @@ class TablePrior:
         if rng.random() < self.column_binned_share.draw(rng):
             if rng.random() < HIGH_CARDINALITY_SHARE:
                 k = HIGH_CARDINALITY.draw(rng)
-                zipf = np.arange(1, k + 1) ** -ZIPF_EXPONENT.draw(rng)
-                shares = rng.permutation(zipf / zipf.sum())
+                shares = _zipf(k, rng)
             else:
-                k = self.column_bin_count.draw(rng)
-                shares = rng.dirichlet(np.ones(k))
+                k = _levels(self.column_bin_count, rng)
+                shares = _shares(k, missing == 0.0, rng)
             probabilities = tuple(float(p) for p in shares)
             categories = tuple(f"c{j}" for j in range(k))
             return Column(

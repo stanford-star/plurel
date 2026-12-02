@@ -9,6 +9,14 @@ here.
 
 PluRel v2 is under active development toward a v2-alpha release.
 
+- **Moves draws** of `TablePrior` and `SchemaPrior`: rare events and imbalanced categories. While
+  the class or bin count can draw two, four categorical nodes and binned columns in ten take two
+  levels outright, so about half are binary; a categorical node's bias, Zipf-like log shares in a
+  drawn order plus the old normal jitter, is scaled by its temperature, so one class tends to lead
+  and no class is starved at a low temperature; three binned columns in a hundred, among those
+  without missingness, are rare events, one category holding 95% to 99.9% of the rows; and one
+  binned column in a hundred, not ten, has 200 to 2,000 categories. `node_class_count` and
+  `column_bin_count` must start at two.
 - **Moves draws** of `TablePrior` and `SchemaPrior`: heavy and flat tails, and columns derived
   from other columns, as real tables hold amounts with extreme values, flat or two-mode scores,
   the same measure recorded twice, and quantities per another.
