@@ -6,7 +6,7 @@ import numpy as np
 from scipy.special import ndtri
 from scipy.stats import rankdata
 
-from plurel.distributions import Distribution, Normal
+from plurel.distributions import Distribution, Normal, Seasonal
 
 Function = str | Callable[[np.ndarray], np.ndarray]
 
@@ -270,6 +270,27 @@ class QuantileEdge(Edge):
     def apply(self, x: np.ndarray) -> np.ndarray:
         latent = x[:, 0]
         return self.values[bin_levels(latent, level_edges(latent, self.probabilities))]
+
+
+@dataclass(frozen=True)
+class SeasonEdge(Edge):
+    """The season at each row's time, its one-wide parent in epoch seconds, along `direction`."""
+
+    season: Seasonal
+    direction: tuple[float, ...]
+
+    def __post_init__(self) -> None:
+        if not self.direction or not np.isfinite(self.direction).all():
+            raise ValueError("direction must be non-empty and finite")
+
+    @property
+    def dim(self) -> int:
+        return len(self.direction)
+
+    def apply(self, x: np.ndarray) -> np.ndarray:
+        if x.shape[1] != 1:
+            raise ValueError("a season reads a one-wide time")
+        return self.season.values(x[:, 0])[:, None] * np.asarray(self.direction)
 
 
 @dataclass(frozen=True)

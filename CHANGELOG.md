@@ -9,6 +9,15 @@ here.
 
 PluRel v2 is under active development toward a v2-alpha release.
 
+- **Moves draws** of `TablePrior` with a time column and of `SchemaPrior`: event tables are
+  seasonal in calendar time. Each table with a time column, when time series are on, draws one
+  season: cycles at a random subset of a day, a week, a month and a year, each with one to
+  three harmonics and a random phase, and half the time a step on 1 to 12 days of the year; their
+  time series and a fifth to four fifths of their summing nodes, at least one, read it at each
+  row's time along their own direction, unstandardized on a node that read nothing else. New
+  distribution part `Seasonal(periods, scales, phases, holidays, holiday_scale)` with
+  `values(seconds)` and `peak`, drawn by `TablePrior.season(rng)`; new edge
+  `SeasonEdge(parent, season, direction)`. Tables without a time column are unchanged.
 - **Moves draws** of `TablePrior` and `SchemaPrior`: rare events and imbalanced categories. While
   the class or bin count can draw two, four categorical nodes and binned columns in ten take two
   levels outright, so about half are binary; a categorical node's bias, Zipf-like log shares in a
