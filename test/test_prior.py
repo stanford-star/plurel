@@ -56,6 +56,10 @@ from plurel.prior import (
 )
 
 
+def _derived(name: str) -> bool:
+    return name[0] == "d" and name[1:].isdigit()
+
+
 def test_choices_and_ranges_draw_within_their_declarations():
     rng = np.random.default_rng(0)
     weighted = Choices(("a", "b", "c"), (0.0, 1.0, 3.0))
@@ -99,7 +103,8 @@ def test_table_prior_realizes_valid_diverse_tables():
         assert prior.realize(seed, time=time).order == scm.order
         frame = scm.sample(200, seed=seed)
         assert frame.equals(scm.sample(200, seed=seed)) and len(frame) == 200
-        assert scm.pkey_column == "id" and 3 <= len(frame.columns) - ("group" in frame) <= 102
+        extra = ("group" in frame) + sum(map(_derived, frame))
+        assert scm.pkey_column == "id" and 3 <= len(frame.columns) - extra <= 102
         assert 2 <= sum(name.startswith("n") for name in scm.nodes) <= 32
         for name, node in scm.nodes.items():
             if node.op == "concat":
@@ -215,7 +220,7 @@ def test_table_prior_columns_read_the_hidden_blocks():
         scm = TablePrior().realize(seed, time=seed % 2 == 1)
         latents = scm.sample_with_latents(2000, seed=seed)[1]
         for name, column in scm.columns.items():
-            if column.kind == "key" or name == "time":
+            if column.kind == "key" or name == "time" or _derived(name):
                 continue
             assert column.node.parents[0] in scm.hidden
             block, edge = latents[column.node.parents[0]], column.node.edges[0]
@@ -235,6 +240,7 @@ def test_table_prior_columns_past_the_slots_are_projections():
         node_ops=Choices(("sum",)),
         node_categorical_share=Range(0.0, 0.0),
         column_count=IntegersRange(10, 10),
+        column_derived_share=Range(0.0, 0.0),
     )
     for seed in range(5):
         scm = prior.realize(seed)
@@ -252,7 +258,8 @@ def test_table_prior_columns_are_never_constant():
         scm = TablePrior().realize(seed)
         frame = scm.sample(500, seed=seed)
         for name in frame:
-            if scm.columns[name].missing != "msparse":
+            inputs = scm.derived[name].inputs if name in scm.derived else (name,)
+            if all(scm.columns[i].missing != "msparse" for i in inputs):
                 assert frame[name].nunique() > 1, (seed, name)
 
 
@@ -300,6 +307,7 @@ def test_columns_of_a_prior_table_read_distinct_slots():
             for name, column in scm.columns.items()
             if column.kind != "key"
             and name != "time"
+            and not _derived(name)
             and isinstance(column.node.edges[0], ReadEdge)
         ]
         assert len(reads) == len(set(reads))
@@ -545,6 +553,34 @@ def test_binned_columns_feed_their_bins_back_to_the_children():
             assert not any(moved in other.parents for n, other in scm.nodes.items() if n[0] in "nm")
             seen += 1
     assert seen > 40
+
+
+def test_derived_columns_are_near_copies_and_ratios_of_other_columns():
+    copies, same, ratios = [], 0, 0
+    for seed in range(60):
+        scm = TablePrior(column_derived_share=Range(0.3, 0.3)).realize(seed)
+        frame = scm.sample(1000, seed=seed)
+        for name, derived in scm.derived.items():
+            numerator, denominator = (frame[c] for c in derived.inputs)
+            assert _derived(derived.inputs[1]) and denominator.min() >= 0.5
+            both = numerator.notna() & denominator.notna()
+            assert frame[name].notna().eq(both).all()
+            np.testing.assert_allclose(
+                frame[name][both], (numerator / denominator)[both], atol=1e-6
+            )
+            ratios += 1
+        for name, column in scm.columns.items():
+            if _derived(name):
+                source = column.node.parents[0]
+                assert scm.columns[source].kind == "numeric"
+                same += column.marginal == scm.columns[source].marginal
+                copies.append(frame[name].corr(frame[source], method="spearman"))
+    assert ratios > 30 and len(copies) > 60 and np.median(copies) > 0.95
+    assert len(copies) / 5 < same < len(copies)
+    off = TablePrior(column_derived_share=Range(0.0, 0.0))
+    assert not any(_derived(n) for s in range(20) for n in off.realize(s).table)
+    with pytest.raises(ValueError, match="below 1"):
+        TablePrior(column_derived_share=Range(0.5, 1.0))
 
 
 def test_sparse_tables_coarse_and_high_cardinality_columns_appear():

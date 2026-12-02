@@ -9,6 +9,17 @@ here.
 
 PluRel v2 is under active development toward a v2-alpha release.
 
+- **Moves draws** of `TablePrior` and `SchemaPrior`: heavy and flat tails, and columns derived
+  from other columns, as real tables hold amounts with extreme values, flat or two-mode scores,
+  the same measure recorded twice, and quantities per another.
+  - `column_marginals` adds Cauchy, a lognormal of sigma 2, two separated normal modes and a
+    U-shaped beta.
+  - New knob `column_derived_share`, from -0.3 to 0.6 and required below 1: the share of a
+    table's numeric columns, copies included, that get a derived column `d0`, `d1` and on, so a
+    table can now hold well over `column_count` columns. A third are rank copies, the column's
+    latent plus 1% to 30% noise, on its marginal; a third such copies on a drawn marginal; and
+    a third a `Derived` ratio of the column over a copy of a numeric column on a positive
+    marginal, whose values are at least 0.5.
 - **Moves draws** of `TablePrior` and `SchemaPrior`: a new edge family, `fitted`, as Mitra's and
   TabICL's priors fit trees to random functions. It grows 1 to 16 trees as extremely randomized
   trees grow, on 16 to 512 standard-normal points labeled by a drawn matrix, MLP, GP or quadratic
