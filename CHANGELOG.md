@@ -9,6 +9,11 @@ here.
 
 PluRel v2 is under active development toward a v2-alpha release.
 
+- **Moves draws** of `TablePrior` and `SchemaPrior`: very heavy tails are an event of some tables.
+  A new knob, `column_heavy_share` (default `Range(-1.0, 0.5)`), puts that share of the numeric
+  columns on a very heavy-tailed marginal, Cauchy, a lognormal of sigma 2 or a Pareto of shape 2
+  (`HEAVY`), and past 0 on none, so a minority of the tables draw them instead of nearly all.
+  The default `column_marginals` no longer holds those three.
 - **Moves draws** of `TablePrior` and `SchemaPrior` time series: a series spread is multiplicative.
   `TimeSeries(spread=...)` now warps the whole series, trend, cycle, noise and persistent steps,
   as ``expm1(spread * z) / spread`` of its standardized sum with the exponent softly capped at
