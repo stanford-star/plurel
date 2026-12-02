@@ -20,6 +20,7 @@ from plurel.distributions import (
     Calendar,
     Correlated,
     Cycle,
+    Dirichlet,
     Distribution,
     Exponential,
     Gamma,
@@ -121,6 +122,9 @@ GROUPED_SHARE = 0.25
 GROUP_COUNT = LogIntegersRange(5, 500)
 GROUP_REACH = Range(0.2, 0.8)
 GROUP_EFFECT = LogRange(0.3, 2.0)
+SIMPLEX_PARTS = IntegersRange(2, 8)
+SIMPLEX_CONCENTRATION = LogRange(0.3, 10.0)
+SIMPLEX_REACH = Range(0.2, 0.8)
 NESTED_SHARE = 0.5
 DRIFT_GAIN = LogRange(0.2, 1.0)
 DRIFT_CYCLES = LogRange(0.25, 2.0)
@@ -560,6 +564,10 @@ class TablePrior:
             tables with none. A third are rank copies, the column's latent plus a little noise, on
             its marginal, a third such copies on a drawn marginal, and a third the column over a
             copy of a numeric column on a positive marginal, whose values are at least 0.5.
+        column_simplex_share: Share of the tables with a composition besides `column_count`: a root
+            of two to eight Dirichlet shares, recorded as they are in columns `part0`, `part1` and
+            on that sum to one per row, never binned, rank-mapped or blanked; a fifth to four
+            fifths of the summing nodes, at least one, read it.
         time_calendars: Calendar the time column is drawn from: business hours over flat
             weekdays, a work week, evenings and weekends, or always on. Its end and weights are
             kept; its start, growth, wander, resolution and season are drawn.
@@ -668,6 +676,7 @@ class TablePrior:
     column_missing_share: Range = Range(-5.0, 0.6)
     column_missing_structured_share: Range = Range(0.3, 1.0)
     column_derived_share: Range = Range(-0.3, 0.6)
+    column_simplex_share: float = 0.02
     time_calendars: Choices = Choices(CALENDARS)
     time_span: Range = LogRange(30.0, 7300.0)
     time_growth: Range = Range(-1.0, 3.0)
@@ -683,6 +692,8 @@ class TablePrior:
             raise ValueError(
                 "edge_families needs a family that fits any widths, with a positive weight"
             )
+        if not 0.0 <= self.column_simplex_share <= 1.0:
+            raise ValueError("column_simplex_share is a share in [0, 1]")
         if self.column_derived_share.high >= 1:
             raise ValueError("column_derived_share must stay below 1, or copies never end")
         if self.node_column_ratio is not None:
@@ -791,6 +802,8 @@ class TablePrior:
                 nodes[name] = replace(node, edges=tuple(_reparent(e, feedback) for e in node.edges))
         self.spreads(nodes, rng)
         self.derive(columns, rng)
+        if rng.random() < self.column_simplex_share:
+            columns.update(self.simplex(nodes, rng))
         if self.column_binned_share.high > 0 and rng.random() < GROUPED_SHARE:
             for name, column in self.group(nodes, rng).items():
                 columns[name] = self.coded(column, rng)
@@ -905,6 +918,31 @@ class TablePrior:
                 probabilities=probabilities,
             )
         return columns
+
+    def simplex(self, nodes: dict[str, Node], rng: np.random.Generator) -> dict[str, Column]:
+        """Add a `parts` root of Dirichlet shares at unit scale, recorded on their own scale in
+        `part0`, `part1` and on, which sum to one per row; a share of the summing nodes, at least
+        one, reads it linearly."""
+        parts = SIMPLEX_PARTS.draw(rng)
+        shares = Dirichlet(tuple(SIMPLEX_CONCENTRATION.draw(rng) for _ in range(parts)))
+        mean, std = shares.mean, shares.std
+        gains, bias = tuple(1.0 / std), tuple(-mean / std)
+        nodes["parts"] = Node(dim=parts, noise=shares, gains=gains, bias=bias)
+        summing, reach = _summing(nodes), SIMPLEX_REACH.draw(rng)
+        for target in [n for n in summing if rng.random() < reach] or [str(rng.choice(summing))]:
+            edge = MatrixEdge("parts", rng.normal(size=(parts, nodes[target].dim)))
+            nodes[target] = replace(nodes[target], edges=nodes[target].edges + (edge,))
+        return {
+            f"part{j}": Column(
+                Node(
+                    MatrixEdge("parts", np.eye(parts)[:, [j]] * std[j]),
+                    bias=(float(mean[j]),),
+                    noise=None,
+                ),
+                clip=(0.0, 1.0),
+            )
+            for j in range(parts)
+        }
 
     def coded(self, column: Column, rng: np.random.Generator) -> Column:
         """A binned column, at the coded share, recorded as distinct integer codes in random order."""

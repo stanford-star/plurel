@@ -10,6 +10,7 @@ from plurel.distributions import (
     Ball,
     Beta,
     Correlated,
+    Dirichlet,
     Exponential,
     Gamma,
     Grid,
@@ -143,7 +144,7 @@ def test_table_prior_realizes_valid_diverse_tables():
                 assert 1 <= node.dim <= 32
             families.update(type(edge) for edge in node.edges if not isinstance(edge, ReadEdge))
             ops.add(node.op)
-            if not node.parents and not node.onehot and name != "time":
+            if not node.parents and not node.onehot and name not in ("time", "parts"):
                 noises.add(type(node.noise))
                 assert time or not isinstance(node.noise, TimeSeries)
         for name, column in scm.columns.items():
@@ -283,7 +284,8 @@ def test_table_prior_columns_read_the_hidden_blocks():
                 read = block if edge.slot is None else block[:, [edge.slot]]
                 np.testing.assert_array_equal(latents[name], read)
             elif (block @ edge.matrix).std() > 0:
-                expected = 1.0 / np.hypot(1.0, column.node.noise.scale)
+                noise = column.node.noise
+                expected = 1.0 / np.hypot(1.0, noise.scale if noise else 0.0)
                 corr = np.corrcoef(latents[name][:, 0], (block @ edge.matrix)[:, 0])[0, 1]
                 assert corr > expected - 0.1
 
@@ -887,6 +889,31 @@ def test_derived_columns_are_near_copies_and_ratios_of_other_columns():
     assert not any(_derived(n) for s in range(20) for n in off.realize(s).table)
     with pytest.raises(ValueError, match="below 1"):
         TablePrior(column_derived_share=Range(0.5, 1.0))
+
+
+def test_simplex_columns_sum_to_one_and_feed_the_table():
+    prior = TablePrior(column_simplex_share=1.0, column_missing_share=Range(0.5, 0.5))
+    for seed in range(10):
+        scm = prior.realize(seed)
+        parts = [n for n in scm.columns if n.startswith("part")]
+        assert 2 <= len(parts) <= 8 and scm.nodes["parts"].dim == len(parts)
+        assert any("parts" in ancestors(scm, n) for n in scm.nodes if n[0] == "n")
+        frame = scm.sample(300, seed=seed)
+        values = frame[parts].to_numpy()
+        assert (values >= 0).all() and np.allclose(values.sum(1), 1.0)
+    assert not any(
+        "parts" in TablePrior(column_simplex_share=0.0).realize(s).nodes for s in range(5)
+    )
+    database = SchemaPrior(table_prior=prior, **SMALL)
+    schema = database.realize(0)
+    frames = schema.sample(database.rows(schema, 0), seed=0)
+    composed = [f.filter(regex=r"^part\d+$") for f in frames.values()]
+    assert any(c.shape[1] for c in composed)
+    assert all(np.allclose(c.sum(1), 1.0) for c in composed if c.shape[1])
+    with pytest.raises(ValueError, match="share in"):
+        TablePrior(column_simplex_share=1.5)
+    with pytest.raises(ValueError, match="positive"):
+        Dirichlet((1.0, 0.0))
 
 
 def test_coded_and_count_columns_record_integers():

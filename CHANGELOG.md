@@ -9,6 +9,12 @@ here.
 
 PluRel v2 is under active development toward a v2-alpha release.
 
+- **Moves draws** of `TablePrior` and `SchemaPrior`: compositions. A new distribution,
+  `Dirichlet`, draws a node's dimensions as shares that sum to one. A new knob,
+  `column_simplex_share` (default 0.02), gives that share of the tables a root of two to eight
+  Dirichlet shares, at unit scale like any root, recorded on their own scale in columns `part0`,
+  `part1` and on, which sum to one per row and are never binned, rank-mapped or blanked; a fifth
+  to four fifths of the summing nodes, at least one, read it.
 - **Moves draws** of `TablePrior` and `SchemaPrior`: flat columns are rare. The default
   `column_marginals` draws its uniform, U-shaped beta and two-mode marginals at a weight of 0.1
   each instead of 1.0 and 0.7, and its uniform integer count on 18 to 77 becomes a humped one: a
