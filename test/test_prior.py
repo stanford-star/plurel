@@ -321,6 +321,23 @@ def test_table_prior_columns_past_the_slots_are_projections():
     assert len(set(narrow.columns) - set(GROUPS)) == 11
 
 
+def test_table_prior_nodes_are_at_most_as_wide_as_the_columns_reading_them():
+    wide = 0
+    for seed in range(40):
+        scm = TablePrior().realize(seed)
+        latents = scm.sample_with_latents(50, seed=seed)[1]
+        reads: dict[str, int] = {}
+        for column in scm.columns.values():
+            for parent in column.node.parents if column.kind != "key" else ():
+                parent = scm.nodes[parent].parents[0] if parent[0] == "s" else parent
+                reads[parent] = reads.get(parent, 0) + 1
+        for name, count in reads.items():
+            if name[0] == "n" and name[1:].isdigit() and not scm.nodes[name].onehot:
+                assert latents[name].shape[1] <= count
+                wide += latents[name].shape[1] > 1
+    assert wide >= 10
+
+
 def _dense(scm, name: str) -> bool:
     """Whether a frame column, or every column a derived one reads, is observed in half the rows."""
     inputs = scm.derived[name].inputs if name in scm.derived else (name,)
@@ -1194,7 +1211,7 @@ def test_event_tables_drift_along_a_clock_of_their_rows():
 
 def test_event_tables_are_seasonal_in_the_calendar_time_of_their_rows():
     links = []
-    for seed in range(30):
+    for seed in range(60):
         scm = TablePrior().realize(seed, time=True)
         readers = {
             name: edge

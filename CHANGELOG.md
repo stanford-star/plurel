@@ -9,6 +9,10 @@ here.
 
 PluRel v2 is under active development toward a v2-alpha release.
 
+- **Moves draws** of `TablePrior` and `SchemaPrior`: a node is no wider than the columns that
+  read it. `TablePrior` assigns columns to nodes before building them, then narrows each numeric
+  node that columns read to at most as many dimensions as columns read it; a concat node wider
+  than that sums its parents instead. Nodes no column reads keep their drawn width.
 - **Moves draws** of `TablePrior` and `SchemaPrior`: the columns of a missingness block go missing
   together. Each column of a block takes a rate within one logit of the rate its first column
   draws from `column_missing_rate` (`BLOCK_RATE_SPREAD`), so their nested blank rows largely
