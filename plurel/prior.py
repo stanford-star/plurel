@@ -4,6 +4,7 @@ from functools import partial
 
 import numpy as np
 import pandas as pd
+from scipy.special import ndtri
 
 from plurel.columns import DEFAULT_CALENDAR, Column
 from plurel.declare import Derived, ForeignKey, PrimaryKey
@@ -40,6 +41,7 @@ from plurel.distributions import (
 )
 from plurel.graph import (
     COMPLETE,
+    COMPOUND_SPAN,
     Edge,
     Foreign,
     ForestEdge,
@@ -185,6 +187,11 @@ LAG_LONGEST = LogRange(0.001, 1.0)
 LAG_ALPHA = LogRange(0.05, 2.0)
 LAG_BETA = LogRange(1.0, 10.0)
 LAG_ZERO_SHARE = Range(0.05, 0.6)
+CREATED_FOUNDERS = Range(0.3, 0.6)
+CREATED_LATE = Range(0.02, 0.2)
+LIFETIME_SPAN = LogRange(0.05, 2.0)
+RETURN_CHANCE = LogRange(0.01, 0.3)
+LIFE = ("created", "ended", "returns")
 
 
 def _ratio(numerator: np.ndarray, denominator: np.ndarray) -> np.ndarray:
@@ -1265,7 +1272,8 @@ class SchemaPrior:
         fk_nullable_share: Share of the foreign keys that have null values.
         fk_nullable_rate: Null rate of a nullable foreign key.
         fk_duplicate_share: Share of the references that carry a second foreign key as well.
-        self_reference_share: Share of the static tables that get a self-referential tree key.
+        self_reference_share: Share of the static tables that event tables do not reference that
+            get a self-referential tree key.
         self_reference_root_share: Share of roots in a self-referential tree.
         gather_count: Parent nodes gathered into the child per foreign key. While positive, every
             key of an event table also shifts a fifth to four fifths of its summing nodes by a
@@ -1447,8 +1455,9 @@ class SchemaPrior:
                     tables[name] = self.autoregress(
                         tables[name], column, crossings[name], guarded[name], rng
                     )
+        lived = {fk.parent for name, _, fk in joined if name in timed and fk.parent in static}
         for name in names:
-            if name in static and rng.random() < self.self_reference_share.draw(rng):
+            if name in static - lived and rng.random() < self.self_reference_share.draw(rng):
                 link = TreeLink(self.self_reference_root_share.draw(rng))
                 keys[name]["parent_id"] = ForeignKey(name, link, fill=0.0)
                 scm = tables[name]
@@ -1463,6 +1472,14 @@ class SchemaPrior:
                 ]
                 count = self.gather_count.draw(rng)
                 _wire(scm, priors[name], crossings[name], tails, count, rng, readers)
+        for name in sorted(lived):
+            tables[name] = self.lives(tables[name], priors[name], anchors[name], span, rng)
+        for name, column, _ in joined:
+            fk = keys[name][column]
+            if fk.parent in lived and name in timed:
+                link = replace(fk.link, inactive=0.0) if hasattr(fk.link, "inactive") else fk.link
+                lives = dict(zip(LIFE, LIFE))
+                keys[name][column] = replace(fk, link=link, unmatched="null", **lives)
         return Schema(
             {
                 name: Table(
@@ -1480,6 +1497,49 @@ class SchemaPrior:
                 for name, scm in tables.items()
             }
         )
+
+    def lives(
+        self,
+        scm: Table,
+        prior: TablePrior,
+        anchor: str | None,
+        span: float,
+        rng: np.random.Generator,
+    ) -> Table:
+        """The table with hidden nodes for each row's life, read from its root `anchor` if any:
+        its creation, about a drawn share before the database's `span` of days and another after
+        it; its end, a lognormal lifetime later; and its chance, up to a drawn one, of being back over
+        each lifetime after."""
+        end = DEFAULT_CALENDAR.end.timestamp()
+        start = end - span * 86_400.0
+        founders, late = ndtri(CREATED_FOUNDERS.draw(rng)), ndtri(1.0 - CREATED_LATE.draw(rng))
+        spread = (end - start) / (late - founders)
+        edges = (
+            () if anchor is None else (prior.edge(anchor, scm.nodes[anchor].dim, 3, False, rng),)
+        )
+        life = LIFETIME_SPAN.draw(rng) * (end - start)
+        chance = RETURN_CHANCE.draw(rng)
+        nodes = {
+            "vitality": Node(edges, dim=3, standardize=True),
+            "created": Node(
+                ReadEdge("vitality", slot=0),
+                noise=None,
+                scale=spread / np.sqrt(2.0),
+                bias=(start - spread * founders,),
+            ),
+            "lifetime": Node(
+                ReadEdge("vitality", slot=1), op="compound", noise=None, scale=life, bias=(life,)
+            ),
+            "ended": Node((ReadEdge("created"), ReadEdge("lifetime")), noise=None),
+            "returns": Node(
+                ReadEdge("vitality", slot=2),
+                op="compound",
+                noise=None,
+                scale=chance * np.exp(-COMPOUND_SPAN),
+                bias=(chance * np.exp(-COMPOUND_SPAN),),
+            ),
+        }
+        return scm.like({**scm.table, **nodes})
 
     def timed(self, references: Mapping[str, list[str]], rng: np.random.Generator) -> set[str]:
         """The tables nothing references, and a `timed_share` of the others with all below them."""

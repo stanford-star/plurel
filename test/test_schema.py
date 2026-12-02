@@ -824,3 +824,35 @@ def test_a_key_never_points_at_a_parent_created_after_the_row():
     schema = wired(first, (("orders", "customer_id", ForeignKey("customers", created="joined")),))
     with pytest.raises(ValueError, match="before any parent"):
         schema.sample({"customers": 100, "orders": 2000}, seed=0)
+
+
+def test_a_key_with_ended_parents_raises_or_leaves_rows_empty_when_none_is_open():
+    customers = Table(
+        {
+            "id": PrimaryKey(),
+            "joined": Node(noise=Uniform(0.0, 5.0)),
+            "left": Node(ReadEdge("joined"), noise=None, bias=(1.0,)),
+            "back": Node(noise=None, bias=(0.0,)),
+        }
+    )
+    when = Column(Node(noise=Uniform(5.0, 20.0)), "timestamp")
+    orders = Table({"when": when}, time_column="when")
+    lives = dict(created="joined", ended="left", returns="back")
+    rows = {"customers": 50, "orders": 400}
+    for unmatched in ("raise", "null"):
+        key = ForeignKey("customers", unmatched=unmatched, **lives)
+        schema = wired(
+            {"customers": customers, "orders": orders}, (("orders", "customer_id", key),)
+        )
+        if unmatched == "raise":
+            with pytest.raises(ValueError, match="no parent of 'customer_id' is open"):
+                schema.sample(rows, seed=0)
+            continue
+        frames, latents = schema.sample_with_latents(rows, seed=0)
+        times, ended = latents["orders"]["when"][:, 0], latents["customers"]["left"][:, 0]
+        picked = frames["orders"]["customer_id"]
+        empty = picked.isna().to_numpy()
+        assert empty.any() and (times[empty] >= ended.min()).all()
+        assert (times[~empty] < ended[picked[~empty].astype(int)]).all()
+    with pytest.raises(ValueError, match="ended and returns go together"):
+        ForeignKey("customers", created="joined", ended="left")
