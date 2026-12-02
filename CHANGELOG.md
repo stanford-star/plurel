@@ -9,6 +9,11 @@ here.
 
 PluRel v2 is under active development toward a v2-alpha release.
 
+- **Moves draws** of `TablePrior` and `SchemaPrior`: narrow tables read small DAGs. A new knob,
+  `node_column_ratio` (default 1.5), caps a table's drawn `node_count` at that many nodes per
+  column, rounded up and no fewer than two, so the few columns of a narrow table share causes
+  instead of reading unrelated nodes; None leaves `node_count` alone. `column_count` is now drawn
+  before the DAG.
 - **Moves draws** of `TablePrior` and `SchemaPrior`: values missing because of the value itself.
   Of the missingness blocks of `column_missing_structured_share`, a share drawn per table from 0
   to one half have their indicator read the block's first column's own latent, along a drawn

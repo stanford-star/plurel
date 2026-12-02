@@ -326,10 +326,28 @@ def test_table_prior_columns_are_almost_never_constant():
     assert constant <= columns / 1000
 
 
+def test_narrow_tables_draw_few_nodes_unless_the_ratio_is_off():
+    def drawn(scm) -> int:
+        return sum(1 for name in scm.nodes if name[0] == "n" and name[1:].isdigit())
+
+    narrow = TablePrior(column_count=IntegersRange(2, 4), node_count=IntegersRange(2, 32))
+    assert all(drawn(narrow.realize(seed)) <= 6 for seed in range(30))
+    assert drawn(replace(narrow, column_count=IntegersRange(2, 2)).realize(0)) <= 3
+    free = replace(narrow, node_count=IntegersRange(8, 8), node_column_ratio=None)
+    assert drawn(free.realize(0)) == 8
+    assert drawn(replace(narrow, node_count=IntegersRange(1, 1)).realize(0)) == 1
+    for ratio in (0.0, np.inf):
+        with pytest.raises(ValueError, match="positive and finite"):
+            TablePrior(node_column_ratio=ratio)
+    with pytest.raises(ValueError, match="node_count starts above"):
+        replace(free, node_column_ratio=1.5)
+
+
 def test_table_prior_caps_concat_widths():
     concat_heavy = {
         "node_ops": Choices(("concat", "sum"), (1.0, 1.0)),
         "node_count": IntegersRange(16, 16),
+        "node_column_ratio": None,
         "node_width": LogIntegersRange(1, 4),
     }
     free = [TablePrior(**concat_heavy).realize(seed) for seed in range(30)]
