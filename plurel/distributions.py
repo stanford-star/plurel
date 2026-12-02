@@ -9,6 +9,7 @@ CALENDAR_BATCH = 1_000_000
 DAY, WEEK, YEAR = 86400.0, 7 * 86400.0, 365.2425 * 86400.0
 LOG_VOLATILITY_SPREAD = 10.0
 SPREAD_SPAN = 2.5  # log spreads are clipped here, to stay within decades
+SERIES_WARP_SPAN = 3.5  # a series warp's log scale is softly capped here
 
 
 @runtime_checkable
@@ -404,11 +405,8 @@ class AutoRegressive:
         if self.scale < 0:
             raise ValueError("scale must be non-negative")
 
-    def sample(
-        self, n: int, rng: np.random.Generator, volatility: np.ndarray | float = 1.0
-    ) -> np.ndarray:
-        """The process, each step's innovation multiplied by `volatility`."""
-        return recur(self.rho, volatility * rng.normal(0.0, self.scale, n))
+    def sample(self, n: int, rng: np.random.Generator) -> np.ndarray:
+        return recur(self.rho, rng.normal(0.0, self.scale, n))
 
 
 @dataclass(frozen=True)
@@ -448,14 +446,11 @@ class Regimes:
         moves[:1] = rng.integers(k)
         return np.cumsum(moves) % k
 
-    def sample(
-        self, n: int, rng: np.random.Generator, volatility: np.ndarray | float = 1.0
-    ) -> np.ndarray:
-        """The process, each step's innovation also multiplied by `volatility`."""
+    def sample(self, n: int, rng: np.random.Generator) -> np.ndarray:
         state, levels = self.states(n, rng), np.asarray(self.levels)
         log_volatility = rng.normal(0.0, self.vol_scale, n)
         log_volatility[:1] /= np.sqrt(1.0 - self.vol_rho**2)
-        volatility = volatility * np.exp(recur(self.vol_rho, log_volatility))
+        volatility = np.exp(recur(self.vol_rho, log_volatility))
         inputs = (1.0 - self.rho) * levels[state]
         inputs += np.asarray(self.scales)[state] * volatility * rng.standard_normal(n)
         inputs[:1] += self.rho * levels[state[:1]]
@@ -484,9 +479,10 @@ class Shocks:
 
 @dataclass(frozen=True)
 class TimeSeries:
-    """Trend, cycle, noise and shocks summed. With `spread` the noise's innovations are multiplied
-    by the exponential of `spread` times the standardized trend plus cycle, clipped to
-    `SPREAD_SPAN`, so the series swings more where its level is high, or less if negative."""
+    """Trend, cycle, noise and persistent shocks summed, then with `spread` warped multiplicatively:
+    the standardized sum z becomes ``expm1(spread * z) / spread`` with its exponent softly capped at
+    `SERIES_WARP_SPAN`, mapped back through the sum's center and scale, so the series swings more
+    where its level is high, or less if negative; spikes are added after."""
 
     trend: Trend = field(default_factory=Trend)
     cycle: Cycle = field(default_factory=Cycle)
@@ -500,12 +496,20 @@ class TimeSeries:
 
     def sample(self, n: int, rng: np.random.Generator) -> np.ndarray:
         t = np.linspace(0.0, 1.0, n)
-        level = self.trend.values(t) + self.cycle.values(t)
-        deviation = level.std() if n else 0.0
-        z = (level - level.mean()) / deviation if deviation > 0 else np.zeros(n)
-        volatility = np.exp(np.clip(self.spread * z, -SPREAD_SPAN, SPREAD_SPAN))
-        values = level + self.noise.sample(n, rng, volatility)
-        return values + sum((shock.sample(n, rng) for shock in self.shocks), np.zeros(n))
+        values = self.trend.values(t) + self.cycle.values(t) + self.noise.sample(n, rng)
+        spikes = np.zeros(n)
+        for shock in self.shocks:
+            if shock.persistent:
+                values = values + shock.sample(n, rng)
+            else:
+                spikes = spikes + shock.sample(n, rng)
+        deviation = values.std() if n else 0.0
+        if self.spread and deviation > 0:
+            center = values.mean()
+            z = self.spread * (values - center) / deviation
+            warped = np.expm1(SERIES_WARP_SPAN * np.tanh(z / SERIES_WARP_SPAN))
+            values = center + deviation * warped / self.spread
+        return values + spikes
 
 
 @dataclass(frozen=True)
