@@ -119,15 +119,16 @@ ZIPF_EXPONENT = Range(0.5, 1.5)
 SHARE_CONCENTRATION = LogRange(0.5, 5.0)
 SHARE_FLOOR = 0.05
 SPARSE_TABLE_SHARE = 0.02
-GROUPED_SHARE = 0.25
 GROUP_COUNT = LogIntegersRange(5, 500)
 GROUP_REACH = Range(0.2, 0.8)
+GROUP_SLOPE_GAIN = LogRange(0.2, 1.0)
 GROUP_EFFECT = LogRange(0.3, 2.0)
 SIMPLEX_PARTS = IntegersRange(2, 8)
 SIMPLEX_CONCENTRATION = LogRange(0.3, 10.0)
 SIMPLEX_REACH = Range(0.2, 0.8)
 NESTED_SHARE = 0.5
 DRIFT_GAIN = LogRange(0.2, 1.0)
+DRIFT_REACH = Range(0.2, 0.8)
 DRIFT_CYCLES = LogRange(0.25, 2.0)
 DRIFT_TERMS = 3
 REGIME_SHARE = 0.8
@@ -138,6 +139,8 @@ REGIME_VOLATILITY = LogRange(1.0, 10.0)
 VOLATILITY_FALLING_SHARE = 0.25
 SPREAD_SHARE = 0.7
 SPREAD_SLOPE = LogRange(0.5, 2.0)
+SERIES_SPREAD_SHARE = 0.7
+SERIES_SPREAD_SLOPE = LogRange(0.5, 2.0)
 CLUSTERED_SHARE = 0.5
 CLUSTER_RHO = Range(0.8, 0.99)
 CLUSTER_SPREAD = LogRange(0.2, 0.8)
@@ -151,6 +154,7 @@ SEASON_PERIODS = (DAY, WEEK, YEAR / 12.0, YEAR)
 SEASON_SCALE = LogRange(0.2, 2.0)
 SEASON_HARMONICS = IntegersRange(1, 3)
 SEASON_EFFECT = LogRange(0.3, 3.0)
+SEASON_REACH = Range(0.2, 0.8)
 HOLIDAY_SHARE = 0.5
 HOLIDAY_COUNT = LogIntegersRange(1, 12)
 HOLIDAY_SCALE = LogRange(0.5, 4.0)
@@ -178,6 +182,7 @@ BURST_MEMORY = LogRange(1.0, 1000.0)
 BURST_ON_SHARE = Range(0.3, 1.0)
 BURST_SWITCHING = LogRange(0.03, 1.0)
 ENTITY_EFFECT = LogRange(1.0, 4.0)
+ENTITY_REACH = Range(0.2, 0.8)
 REFERENCE_RATIO = LogRange(1.0, 100.0)
 LEAST_ROWS = 10
 AUTOREGRESSIVE_DECAY = Range(0.5, 0.99)
@@ -521,8 +526,7 @@ class TablePrior:
             product of two other families never feeds a categorical node.
         root_noise: Exogenous distribution of a source node.
         root_series_share: Share of the source nodes of a table with a time column that are time
-            series over the rows, which a calendar keeps in time order. While positive, such a
-            table also drifts: a share of its relations change strength along a `clock` root.
+            series over the rows, which a calendar keeps in time order.
         series_trend_alpha: Exponent of the trend of a time series.
         series_trend_scale: Rise of the trend over the rows.
         series_cycle_periods: Periods of the cycle over the rows.
@@ -560,9 +564,7 @@ class TablePrior:
             normal scores if None, is mixed with a point mass at zero of weight 20% to 95%, the
             spikes below those of rare events; past 0 it puts mass on tables with none.
         column_binned_share: Share of the numeric columns that are binned into categories instead;
-            past 0 or 1 it puts mass on tables with no binned column or only binned ones. While
-            positive, a quarter of the tables also get a `group` column, besides `column_count`,
-            and half of those a `subgroup` column nested in it; the mechanism differs by group.
+            past 0 or 1 it puts mass on tables with no binned column or only binned ones.
         column_bin_count: Categories of a binned column, from at least two; one binned column in
             a hundred has 200 to 2,000 categories of Zipf-like shares instead. While it can draw
             two, four in ten of the rest take two outright, so about half are binary flags. Their
@@ -597,6 +599,8 @@ class TablePrior:
             of two to eight Dirichlet shares, recorded as they are in columns `part0`, `part1` and
             on that sum to one per row, never binned, rank-mapped or blanked; a fifth to four
             fifths of the summing nodes, at least one, read it.
+        column_group_share: Share of the tables with a `group` column besides `column_count`, half
+            of them also a `subgroup` column nested in it; the mechanism differs by group.
         time_calendars: Calendar the time column is drawn from: business hours over flat
             weekdays, a work week, evenings and weekends, or always on. Its end and weights are
             kept; its start, growth, wander, resolution and season are drawn.
@@ -606,6 +610,10 @@ class TablePrior:
             autocorrelation 0.8 to 0.99, drawn anew per sample: events arrive as a Cox process.
         time_resolutions: Seconds times are rounded down to from the start: unrounded, a minute,
             or a day, the most likely.
+        time_drift: Whether a table with a time column drifts: a share of its relations change
+            strength along a `clock` root.
+        time_seasons: Whether a table with a time column is seasonal: its time series and a share
+            of its summing nodes read a season of each row's time, which its event rate follows.
     """
 
     node_count: Range = LogIntegersRange(2, 32)
@@ -704,11 +712,14 @@ class TablePrior:
     column_missing_structured_share: Range = Range(0.6, 1.0)
     column_derived_share: Range = Range(-0.3, 0.6)
     column_simplex_share: float = 0.02
+    column_group_share: float = 0.25
     time_calendars: Choices = Choices(CALENDARS)
     time_span: Range = LogRange(30.0, 7300.0)
     time_growth: Range = Range(-1.0, 3.0)
     time_wander: Range = LogRange(0.3, 2.0)
     time_resolutions: Choices = Choices((None, 60.0, 86400.0), (1.0, 1.0, 2.0))
+    time_drift: bool = True
+    time_seasons: bool = True
 
     def __post_init__(self) -> None:
         if min(self.node_class_count.low, self.column_bin_count.low) < 2:
@@ -719,8 +730,12 @@ class TablePrior:
             raise ValueError(
                 "edge_families needs a family that fits any widths, with a positive weight"
             )
-        if not 0.0 <= self.column_simplex_share <= 1.0:
-            raise ValueError("column_simplex_share is a share in [0, 1]")
+        for share in ("column_simplex_share", "column_group_share"):
+            if not 0.0 <= getattr(self, share) <= 1.0:
+                raise ValueError(f"{share} is a share in [0, 1]")
+        for switch in ("time_drift", "time_seasons"):
+            if not isinstance(getattr(self, switch), bool):
+                raise ValueError(f"{switch} is True or False")
         if self.column_derived_share.high >= 1:
             raise ValueError("column_derived_share must stay below 1, or copies never end")
         if self.node_column_ratio is not None:
@@ -830,13 +845,13 @@ class TablePrior:
         self.derive(columns, rng)
         if rng.random() < self.column_simplex_share:
             columns.update(self.simplex(nodes, rng))
-        if self.column_binned_share.high > 0 and rng.random() < GROUPED_SHARE:
+        if rng.random() < self.column_group_share:
             for name, column in self.group(nodes, rng).items():
                 columns[name] = self.coded(column, rng)
-        if time and self.root_series_share.high > 0:
+        if time and self.time_drift:
             self.drift(nodes, rng)
         season = None
-        if time and self.root_series_share.high > 0:
+        if time and self.time_seasons:
             season = self.seasons(nodes, rng)
         if time:
             columns[TIME] = Column(Node(noise=self.calendar(season, rng)), "timestamp")
@@ -928,7 +943,7 @@ class TablePrior:
         columns = {}
         for name, shares in zip(("group", "subgroup"), levels):
             probabilities = tuple(float(p) for p in shares)
-            share, amplitude = GROUP_REACH.draw(rng), DRIFT_GAIN.draw(rng)
+            share, amplitude = GROUP_REACH.draw(rng), GROUP_SLOPE_GAIN.draw(rng)
             _scale(nodes, share, amplitude, partial(_slopes, probabilities), rng)
             reach, effect = GROUP_REACH.draw(rng), GROUP_EFFECT.draw(rng)
             summing = _summing(nodes)
@@ -983,7 +998,7 @@ class TablePrior:
         of the edges into its summing nodes, at least one if any, scaled by a smooth gain in time,
         so relations change strength over time."""
         nodes["clock"] = Node(dim=1, noise=CLOCK)
-        share, amplitude = GROUP_REACH.draw(rng), DRIFT_GAIN.draw(rng)
+        share, amplitude = DRIFT_REACH.draw(rng), DRIFT_GAIN.draw(rng)
         _scale(nodes, share, amplitude, _gain, rng)
 
     def seasons(self, nodes: dict[str, Node], rng: np.random.Generator) -> Seasonal:
@@ -996,7 +1011,7 @@ class TablePrior:
         series = [
             n for n, node in nodes.items() if n[0] == "n" and isinstance(node.noise, TimeSeries)
         ]
-        reach, summing = GROUP_REACH.draw(rng), _summing(nodes)
+        reach, summing = SEASON_REACH.draw(rng), _summing(nodes)
         drawn = [n for n in summing if n not in series and rng.random() < reach]
         for name in series + drawn or [str(rng.choice(summing))]:
             node = nodes[name]
@@ -1170,8 +1185,8 @@ class TablePrior:
             if rng.random() < SHOCK_SHARE
         )
         spread = 0.0
-        if rng.random() < SPREAD_SHARE:
-            spread = SPREAD_SLOPE.draw(rng)
+        if rng.random() < SERIES_SPREAD_SHARE:
+            spread = SERIES_SPREAD_SLOPE.draw(rng)
             spread *= -1.0 if rng.random() < VOLATILITY_FALLING_SHARE else 1.0
         return TimeSeries(trend, cycle, noise, shocks, spread)
 
@@ -1948,7 +1963,7 @@ class SchemaPrior:
         `name`, which a drawn share of its summing nodes, through `column`, are shifted by."""
         effect, scm = f"u_{name}_{column}", tables[name]
         summing = [n for n in _summing(scm.nodes) if n not in guarded[name]]
-        reach, size = GROUP_REACH.draw(rng), ENTITY_EFFECT.draw(rng)
+        reach, size = ENTITY_REACH.draw(rng), ENTITY_EFFECT.draw(rng)
         for node in [n for n in summing if rng.random() < reach]:
             shift = MatrixEdge(
                 Foreign(column, effect), rng.normal(0.0, size, (1, scm.nodes[node].dim))

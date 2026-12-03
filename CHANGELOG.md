@@ -9,6 +9,13 @@ here.
 
 PluRel v2 is under active development toward a v2-alpha release.
 
+- **Breaking**: `TablePrior` switches grouping, drift and seasons on their own knobs.
+  `column_group_share` (0.25) is the share of tables with a `group` column, which a
+  non-positive `column_binned_share` no longer turns off; `time_drift` and `time_seasons` (both
+  True) turn drift and seasons on, which a non-positive `root_series_share` no longer turns off.
+  Migration: a prior that turned these off through those knobs also sets
+  `column_group_share=0.0`, `time_drift=False` or `time_seasons=False`. Default draws are
+  unchanged.
 - **Moves draws** of `TablePrior` and `SchemaPrior`: a node is no wider than the columns that
   read it. `TablePrior` assigns columns to nodes before building them, then narrows each numeric
   node that columns read to at most as many dimensions as columns read it; a concat node wider

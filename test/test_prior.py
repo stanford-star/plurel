@@ -207,7 +207,10 @@ def test_table_prior_knobs_are_respected():
         node_categorical_share=never,
         column_binned_share=never,
         column_missing_share=never,
+        column_group_share=0.0,
         root_series_share=never,
+        time_drift=False,
+        time_seasons=False,
     )
     for seed in range(10):
         scm = plain.realize(seed, time=True)
@@ -275,6 +278,7 @@ def test_table_prior_knobs_are_respected():
         column_count=IntegersRange(1, 1),
         column_binned_share=never,
         column_missing_share=never,
+        column_group_share=0.0,
     )
     scm = single.realize(0)
     assert len(scm.hidden) <= 2 and set(scm.nodes["n0"].parents) <= {"g"}
@@ -986,6 +990,7 @@ def test_coded_and_count_columns_record_integers():
     assert not any(getattr(c, "numbered", False) for c in columns)
     counts = TablePrior(
         column_binned_share=Range(0.0, 0.0),
+        column_group_share=0.0,
         column_derived_share=Range(0.0, 0.0),
         column_marginals=Choices(COUNTS),
         column_heavy_share=Range(-1.0, 0.0),
@@ -1078,6 +1083,7 @@ def test_very_heavy_tails_are_an_event_of_some_tables():
     every = TablePrior(
         column_heavy_share=Range(1.0, 1.0),
         column_binned_share=Range(-1.0, -1.0),
+        column_group_share=0.0,
         column_derived_share=Range(-1.0, -1.0),
         column_simplex_share=0.0,
     )
@@ -1186,6 +1192,15 @@ def test_grouped_tables_shift_and_scale_nodes_by_the_nested_groups_their_columns
             assert (within == 1).all()
         assert frame["group"].nunique() > 1
     assert 5 < grouped < 40 and 0 < nested < grouped and sloped == related > grouped / 2
+    unbinned = TablePrior(column_binned_share=Range(-1.0, -1.0), column_group_share=1.0)
+    assert all("group" in unbinned.realize(seed).columns for seed in range(5))
+    ungrouped = TablePrior(column_group_share=0.0)
+    assert not any("group" in ungrouped.realize(seed).columns for seed in range(20))
+    for share in (-0.1, 1.5):
+        with pytest.raises(ValueError, match="column_group_share"):
+            TablePrior(column_group_share=share)
+    with pytest.raises(ValueError, match="time_drift"):
+        TablePrior(time_drift=0)
 
 
 def test_event_tables_drift_along_a_clock_of_their_rows():
@@ -1204,8 +1219,10 @@ def test_event_tables_drift_along_a_clock_of_their_rows():
             reader = name[1:].rsplit("_", 1)[0]
             assert ReadEdge(name, dim=edge.dim) in scm.nodes[reader].edges
     assert drifting >= 15
-    static = TablePrior(root_series_share=Range(0.0, 0.0))
+    static = TablePrior(time_drift=False)
     assert not any("clock" in static.realize(seed, time=True).nodes for seed in range(20))
+    unseries = TablePrior(root_series_share=Range(0.0, 0.0))
+    assert all("clock" in unseries.realize(seed, time=True).nodes for seed in range(5))
     assert not any("clock" in TablePrior().realize(seed).nodes for seed in range(20))
 
 
@@ -1247,7 +1264,7 @@ def test_event_tables_are_seasonal_in_the_calendar_time_of_their_rows():
             calendar = timed and not scm.nodes["time"].edges and len(scm.nodes) > 1
             assert bool(seasons) == calendar
             assert all(e.parent == scm.time_column for e in seasons)
-    static = TablePrior(root_series_share=Range(0.0, 0.0))
+    static = TablePrior(time_seasons=False)
     for seed in range(20):
         for prior, time in ((static, True), (TablePrior(), False)):
             nodes = prior.realize(seed, time=time).nodes.values()
