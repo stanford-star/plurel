@@ -21,7 +21,7 @@ def database(seed: int) -> tuple[Schema, dict[str, int]]:
 
 def table(seed: int) -> tuple[Schema, dict[str, int]]:
     rng = np.random.default_rng(seed)
-    rows = int(SchemaPrior().activity_row_count.warp(rng).draw(rng))
+    rows = int(SchemaPrior().sizes.activity.warp(rng).draw(rng))
     return Schema({"table": TablePrior().realize(seed)}), {"table": rows}
 
 

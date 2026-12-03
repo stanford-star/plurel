@@ -42,7 +42,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "analysis"))
 from _profile import data, gini, median, structure  # noqa: E402
 
 from plurel import LogIntegersRange, create_database  # noqa: E402
-from plurel.prior import SchemaPrior  # noqa: E402
+from plurel.prior import SchemaPrior, SizePrior  # noqa: E402
 
 if not __debug__:
     raise SystemExit("the checks are assert statements, which python -O drops: run without -O")
@@ -246,7 +246,7 @@ def matched(described: dict, frames: dict[str, pd.DataFrame]) -> tuple[SchemaPri
     """The default prior with row counts spanning the real tables', and the tables it cannot
     match because they are smaller than its floor."""
     prior = SchemaPrior()
-    floor = prior.link_cluster_count.high**prior.link_level_count.high
+    floor = prior.links.cluster_count.high**prior.links.level_count.high
     parents = referenced(described)
     sizes = {name: len(frame) for name, frame in frames.items()}
     small = [f"{name} ({rows} rows)" for name, rows in sizes.items() if rows < floor]
@@ -257,15 +257,15 @@ def matched(described: dict, frames: dict[str, pd.DataFrame]) -> tuple[SchemaPri
         rows = [max(sizes[name], floor) for name in names]
         return LogIntegersRange(min(rows), max(rows))
 
-    entity = spanning(sorted(parents), prior.entity_row_count)
-    activity = spanning(sorted(set(sizes) - parents), prior.activity_row_count)
-    return SchemaPrior(entity_row_count=entity, activity_row_count=activity), small
+    entity = spanning(sorted(parents), prior.sizes.entity)
+    activity = spanning(sorted(set(sizes) - parents), prior.sizes.activity)
+    return SchemaPrior(sizes=SizePrior(entity=entity, activity=activity)), small
 
 
 if args.self_test:
     NAME, generators = "self-test", 5
     small = SchemaPrior(
-        entity_row_count=LogIntegersRange(250, 500), activity_row_count=LogIntegersRange(1000, 3000)
+        sizes=SizePrior(entity=LogIntegersRange(250, 500), activity=LogIntegersRange(1000, 3000))
     )
     stand_in = small.realize(1000)
     stand_in_frames = stand_in.sample(small.rows(stand_in, 1000), seed=0)
@@ -299,7 +299,7 @@ for seed in range(generators):
     drawn_rules.append(rules(frames, description))
 drawn = pd.DataFrame(drawn)[list(COMPARED)]
 drawn_rules = pd.DataFrame(drawn_rules)
-entity, activity = prior.entity_row_count, prior.activity_row_count
+entity, activity = prior.sizes.entity, prior.sizes.activity
 print(f"Draws at {NAME}'s sizes: referenced tables {entity.low} to {entity.high} rows, the others")
 print(
     f"{activity.low} to {activity.high}; below the prior's floor: {', '.join(unmatched) or 'none'}\n"

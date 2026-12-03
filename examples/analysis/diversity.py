@@ -43,7 +43,7 @@ import numpy as np
 import pandas as pd
 
 from plurel import LogIntegersRange, Schema
-from plurel.prior import SchemaPrior
+from plurel.prior import SchemaPrior, SizePrior
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from _profile import RECORDED, data, entries, median, structure  # noqa: E402
@@ -54,7 +54,7 @@ if not __debug__:
 GENERATORS = 40
 REPEATED, DATA_SEEDS = 8, 5  # generators sampled again, and how many more times each
 PRIOR = SchemaPrior(
-    entity_row_count=LogIntegersRange(250, 500), activity_row_count=LogIntegersRange(1000, 3000)
+    sizes=SizePrior(entity=LogIntegersRange(250, 500), activity=LogIntegersRange(1000, 3000))
 )
 TABLE_ROWS = 1000
 DOMINANT = 0.9  # share of its most common level past which a categorical counts as collapsed
