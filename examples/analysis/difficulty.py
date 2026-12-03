@@ -49,7 +49,7 @@ from sklearn.preprocessing import OneHotEncoder, StandardScaler
 from threadpoolctl import threadpool_limits
 
 from plurel import LogIntegersRange
-from plurel.prior import SchemaPrior, TablePrior
+from plurel.prior import SchemaPrior, SizePrior, TablePrior
 
 if not __debug__:
     raise SystemExit("the checks are assert statements, which python -O drops: run without -O")
@@ -59,7 +59,7 @@ QUICK = os.environ.get("PLUREL_QUICK") == "1"  # pixi run analyses sets it
 DATABASES, TABLES = (1, 4) if QUICK else (8, 12)
 TABLE_ROWS, BLOCKS, ROUNDS = 1000, 20, 40 if QUICK else 100
 PRIOR = SchemaPrior(
-    entity_row_count=LogIntegersRange(250, 500), activity_row_count=LogIntegersRange(1000, 3000)
+    sizes=SizePrior(entity=LogIntegersRange(250, 500), activity=LogIntegersRange(1000, 3000))
 )
 RECORDED = ("numeric", "categorical", "timestamp")
 TRAIN, RESAMPLES, CONTROLS = 0.7, 300, 10 if QUICK else 30
@@ -171,7 +171,10 @@ def tasks(name: str, frames: dict, described: dict, rng: np.random.Generator) ->
             else:
                 cutoff = frame[time].quantile(TRAIN)
                 train = (frame[time] <= cutoff).to_numpy()
-                assert frame[time][train].max() <= frame[time][~train].min()
+                later = frame[time][~train].dropna()
+                if later.empty:
+                    continue
+                assert frame[time][train].max() <= later.min()
             if frame[target][labelled & train].nunique() < 2:
                 continue
             units = clusters(frame, time, keys, ~train)

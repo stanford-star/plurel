@@ -33,6 +33,7 @@ from plurel.distributions import Gumbel
 from plurel.graph import Foreign, LinearEdge, Node
 from plurel.io import create_database, read_database, split_timestamps, write_database
 from plurel.links import HSBMLink, TreeLink
+from plurel.prior import SizePrior, TimePrior
 
 ROWS = {"customers": 40, "orders": 300}
 
@@ -410,8 +411,8 @@ def test_split_days_stay_apart_when_the_shares_fall_on_one_day():
 
 def test_prior_databases_split_into_three_nonempty_parts():
     prior = SchemaPrior(
-        activity_row_count=LogIntegersRange(500, 1_000),
-        table_prior=TablePrior(time_span=LogRange(30.0, 120.0)),
+        sizes=SizePrior(activity=LogIntegersRange(500, 1_000)),
+        table_prior=TablePrior(time=TimePrior(span=LogRange(30.0, 120.0))),
     )
     for seed in range(20):
         schema = prior.realize(seed)

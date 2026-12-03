@@ -298,18 +298,23 @@ and when it matters.
 
 ## Random tables and databases
 
-`TablePrior` and `SchemaPrior` draw whole tables and databases at random. Every setting is a
-`Range` or a `Choices`, and their docstrings list them all. By default, a database has 2 to 20
-tables. Tables that others point at have at most a drawn 500 to 1,000 rows, fewer than each static
-table pointing at them by a drawn ratio of 1 to 100, and event tables have 10,000 to 30,000:
+`TablePrior` and `SchemaPrior` draw whole tables and databases at random. Their settings are
+grouped by mechanism into nested settings from `plurel.prior`, such as `ColumnPrior`, `GroupPrior`
+or `TimePrior`, whose docstrings list them all; an optional mechanism is turned off with None, as
+in `TablePrior(groups=None)`. By default, a database has 2 to 20 tables. Tables that others point
+at have at most a drawn 500 to 1,000 rows, fewer than each static table pointing at them by a
+drawn ratio of 1 to 100, and event tables have 10,000 to 30,000:
 
 ```python
 from plurel import IntegersRange, LogIntegersRange, SchemaPrior, TablePrior
+from plurel.prior import ColumnPrior, SizePrior, TablesPrior
 
-table = TablePrior(column_count=IntegersRange(8, 8)).realize(seed=0, time=True)
+table = TablePrior(columns=ColumnPrior(count=IntegersRange(8, 8))).realize(seed=0, time=True)
 frame = table.sample(1000, seed=0)
 
-prior = SchemaPrior(table_count=IntegersRange(3, 5), entity_row_count=LogIntegersRange(1000, 2000))
+prior = SchemaPrior(
+    tables=TablesPrior(count=IntegersRange(3, 5)), sizes=SizePrior(entity=LogIntegersRange(1000, 2000))
+)
 database = prior.realize(seed=0)
 frames = database.sample(prior.rows(database, seed=0), seed=0)
 ```

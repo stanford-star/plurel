@@ -1,7 +1,7 @@
 import numpy as np
 
 from plurel.graph import ROWWISE, apply_transform
-from plurel.prior import Choices, TablePrior
+from plurel.prior import Choices, EdgePrior, TablePrior
 from plurel.weights import SAMPLERS, activation, weights
 
 
@@ -18,7 +18,7 @@ def test_every_sampler_gives_unit_norm_weights_per_output():
 
 
 def test_matrix_and_mlp_edges_drive_whole_tables():
-    prior = TablePrior(edge_families=Choices(("matrix", "mlp")))
+    prior = TablePrior(edges=EdgePrior(families=Choices(("matrix", "mlp"))))
     for seed in range(20):
         scm = prior.realize(seed)
         frame = scm.sample(300, seed=seed)

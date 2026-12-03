@@ -9,6 +9,26 @@ here.
 
 PluRel v2 is under active development toward a v2-alpha release.
 
+- **Breaking**, **moves draws**: `TablePrior` and `SchemaPrior` group their settings by mechanism
+  into nested frozen settings from `plurel.prior`, and an optional mechanism is off when None.
+  `TablePrior` holds `dag`, `nodes` (with `spread`), `edges`, `columns`, `categories`, `missing`
+  (with `sparse`), `derived`, `simplex`, `groups` and `time` (with `series`, `drift` and
+  `seasons`); `SchemaPrior` holds `tables`, `table_prior`, `sizes`, `links`, `affinity`, `bursts`,
+  `timed` (with `lags`), `keys`, `self_reference`, `gathers`, `entities`, `aggregates`, `readout`
+  and `lives`. The module constants these mechanisms read are settings now, as ranges with
+  `fixed=True`, which are not warped, or plain numbers; catalogs, cost caps and names stay
+  constants. Migration: `TablePrior(column_count=r)` is
+  `TablePrior(columns=ColumnPrior(count=r))`, `SchemaPrior(entity_row_count=r)` is
+  `SchemaPrior(sizes=SizePrior(entity=r))`, and so on for each setting, listed in each settings
+  class's docstring. Mechanisms once turned off through another knob have their own None:
+  grouping, once off with a non-positive `column_binned_share`, is `groups=None`; drift and
+  seasons, once off with a non-positive `root_series_share`, are `time=TimePrior(drift=None,
+  seasons=None)`; entity effects, once off with `gather_count` at 0, are `entities=None`; and
+  sparse tables, once off with a non-positive `column_missing_share`, are
+  `missing=MissingPrior(sparse=None)`. A series' volatility follows its level by `nodes.spread`,
+  whose None turns that off too, and entity effects shift at least one summing node, as the other
+  shifts do. Settings warp in a new order, which moves seeded draws but not the distribution they
+  are drawn from.
 - **Moves draws** of `TablePrior` and `SchemaPrior`: a node is no wider than the columns that
   read it. `TablePrior` assigns columns to nodes before building them, then narrows each numeric
   node that columns read to at most as many dimensions as columns read it; a concat node wider

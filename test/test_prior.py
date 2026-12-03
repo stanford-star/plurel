@@ -58,13 +58,32 @@ from plurel.prior import (
     HEAVY,
     LEAST_ROWS,
     LIFE,
+    CategoryPrior,
     Choices,
+    ColumnPrior,
+    DagPrior,
+    DerivedPrior,
+    EdgePrior,
+    GatherPrior,
+    GroupPrior,
     IntegersRange,
+    KeyPrior,
+    LinkPrior,
     LogIntegersRange,
     LogRange,
+    MissingPrior,
+    NodePrior,
     Range,
+    ReadoutPrior,
     SchemaPrior,
+    SelfReferencePrior,
+    SeriesPrior,
+    SimplexPrior,
+    SizePrior,
     TablePrior,
+    TablesPrior,
+    TimedPrior,
+    TimePrior,
     _grow,
 )
 from plurel.random import generator
@@ -204,10 +223,11 @@ def test_table_prior_realizes_valid_diverse_tables():
 def test_table_prior_knobs_are_respected():
     never = Range(0.0, 0.0)
     plain = TablePrior(
-        node_categorical_share=never,
-        column_binned_share=never,
-        column_missing_share=never,
-        root_series_share=never,
+        nodes=NodePrior(categorical_share=never),
+        categories=CategoryPrior(binned_share=never),
+        missing=None,
+        groups=None,
+        time=TimePrior(series=SeriesPrior(share=never), drift=None, seasons=None),
     )
     for seed in range(10):
         scm = plain.realize(seed, time=True)
@@ -216,7 +236,10 @@ def test_table_prior_knobs_are_respected():
         assert all(c.kind != "categorical" for c in scm.columns.values())
         assert all(c.missing == 0.0 for c in scm.columns.values())
         assert not scm.sample(50, seed=seed).isna().any().any()
-    seasonal = TablePrior(root_series_share=Range(1.0, 1.0), node_categorical_share=never)
+    seasonal = TablePrior(
+        time=TimePrior(series=SeriesPrior(share=Range(1.0, 1.0))),
+        nodes=NodePrior(categorical_share=never),
+    )
     parts = set()
     for seed in range(5):
         scm = seasonal.realize(seed, time=True)
@@ -239,9 +262,9 @@ def test_table_prior_knobs_are_respected():
             isinstance(m.noise, TimeSeries) for m in seasonal.realize(seed).nodes.values()
         )
     single = TablePrior(
-        root_series_share=Range(1.0, 1.0),
-        node_count=IntegersRange(1, 1),
-        node_categorical_share=never,
+        time=TimePrior(series=SeriesPrior(share=Range(1.0, 1.0))),
+        dag=DagPrior(count=IntegersRange(1, 1)),
+        nodes=NodePrior(categorical_share=never),
     )
     assert all(
         {"r0", "time"} <= set(single.realize(s, time=True).nodes["n0"].parents) for s in range(8)
@@ -249,7 +272,7 @@ def test_table_prior_knobs_are_respected():
     assert parts == {AutoRegressive, Regimes} | {
         (part, flag) for part in ("persistent", "clustered") for flag in (True, False)
     }
-    fitted = TablePrior(edge_families=Choices(("lookup", "nearest", "matrix")))
+    fitted = TablePrior(edges=EdgePrior(families=Choices(("lookup", "nearest", "matrix"))))
     for seed in range(10):
         scm = fitted.realize(seed)
         for node in scm.nodes.values():
@@ -262,19 +285,24 @@ def test_table_prior_knobs_are_respected():
         scm.sample(50, seed=seed)
     for families in (("linear",), ("lookup", "nearest")):
         with pytest.raises(ValueError, match="fits any widths"):
-            TablePrior(edge_families=Choices(families))
-    for knob in ("node_class_count", "column_bin_count"):
-        with pytest.raises(ValueError, match="start at two"):
-            TablePrior(**{knob: IntegersRange(1, 5)})
-    wide = TablePrior(node_class_count=IntegersRange(5, 8), column_bin_count=IntegersRange(5, 8))
+            TablePrior(edges=EdgePrior(families=Choices(families)))
+    with pytest.raises(ValueError, match="class_count starts at two"):
+        NodePrior(class_count=IntegersRange(1, 5))
+    with pytest.raises(ValueError, match="bin_count starts at two"):
+        CategoryPrior(bin_count=IntegersRange(1, 5))
+    wide = TablePrior(
+        nodes=NodePrior(class_count=IntegersRange(5, 8)),
+        categories=CategoryPrior(bin_count=IntegersRange(5, 8)),
+    )
     for seed in range(10):
         columns = wide.realize(seed).columns.values()
         assert all(len(c.categories) >= 5 for c in columns if c.kind == "categorical")
     single = TablePrior(
-        node_count=IntegersRange(1, 1),
-        column_count=IntegersRange(1, 1),
-        column_binned_share=never,
-        column_missing_share=never,
+        dag=DagPrior(count=IntegersRange(1, 1)),
+        columns=ColumnPrior(count=IntegersRange(1, 1)),
+        categories=CategoryPrior(binned_share=never),
+        missing=None,
+        groups=None,
     )
     scm = single.realize(0)
     assert len(scm.hidden) <= 2 and set(scm.nodes["n0"].parents) <= {"g"}
@@ -302,13 +330,11 @@ def test_table_prior_columns_read_the_hidden_blocks():
 
 def test_table_prior_columns_past_the_slots_are_projections():
     prior = TablePrior(
-        node_count=IntegersRange(2, 2),
-        node_width=IntegersRange(2, 2),
-        node_ops=Choices(("sum",)),
-        node_categorical_share=Range(0.0, 0.0),
-        column_count=IntegersRange(10, 10),
-        column_derived_share=Range(0.0, 0.0),
-        column_irrelevant_share=Range(0.0, 0.0),
+        dag=DagPrior(count=IntegersRange(2, 2), width=IntegersRange(2, 2)),
+        nodes=NodePrior(ops=Choices(("sum",)), categorical_share=Range(0.0, 0.0)),
+        columns=ColumnPrior(count=IntegersRange(10, 10), irrelevant_share=Range(0.0, 0.0)),
+        derived=DerivedPrior(share=Range(0.0, 0.0)),
+        simplex=None,
     )
     for seed in range(5):
         scm = prior.realize(seed)
@@ -317,7 +343,7 @@ def test_table_prior_columns_past_the_slots_are_projections():
         ]
         assert len(edges) == 10 and sum(isinstance(edge, ReadEdge) for edge in edges) <= 4
         scm.sample(50, seed=seed)
-    narrow = replace(prior, node_width=IntegersRange(1, 1)).realize(0)
+    narrow = replace(prior, dag=replace(prior.dag, width=IntegersRange(1, 1))).realize(0)
     assert len(set(narrow.columns) - set(GROUPS)) == 11
 
 
@@ -359,29 +385,32 @@ def test_narrow_tables_draw_few_nodes_unless_the_ratio_is_off():
     def drawn(scm) -> int:
         return sum(1 for name in scm.nodes if name[0] == "n" and name[1:].isdigit())
 
-    narrow = TablePrior(column_count=IntegersRange(2, 4), node_count=IntegersRange(2, 32))
+    narrow = TablePrior(
+        columns=ColumnPrior(count=IntegersRange(2, 4)), dag=DagPrior(count=IntegersRange(2, 32))
+    )
     assert all(drawn(narrow.realize(seed)) <= 6 for seed in range(30))
-    assert drawn(replace(narrow, column_count=IntegersRange(2, 2)).realize(0)) <= 3
-    free = replace(narrow, node_count=IntegersRange(8, 8), node_column_ratio=None)
+    two = replace(narrow, columns=ColumnPrior(count=IntegersRange(2, 2)))
+    assert drawn(two.realize(0)) <= 3
+    free = replace(narrow, dag=DagPrior(count=IntegersRange(8, 8), column_ratio=None))
     assert drawn(free.realize(0)) == 8
-    assert drawn(replace(narrow, node_count=IntegersRange(1, 1)).realize(0)) == 1
+    one = replace(narrow, dag=DagPrior(count=IntegersRange(1, 1)))
+    assert drawn(one.realize(0)) == 1
     for ratio in (0.0, np.inf):
         with pytest.raises(ValueError, match="positive and finite"):
-            TablePrior(node_column_ratio=ratio)
-    with pytest.raises(ValueError, match="node_count starts above"):
-        replace(free, node_column_ratio=1.5)
+            TablePrior(dag=DagPrior(column_ratio=ratio))
+    with pytest.raises(ValueError, match="dag.count starts above"):
+        replace(free, dag=replace(free.dag, column_ratio=1.5))
 
 
 def test_table_prior_caps_concat_widths():
-    concat_heavy = {
-        "node_ops": Choices(("concat", "sum"), (1.0, 1.0)),
-        "node_count": IntegersRange(16, 16),
-        "node_column_ratio": None,
-        "node_width": LogIntegersRange(1, 4),
-    }
-    free = [TablePrior(**concat_heavy).realize(seed) for seed in range(30)]
+    concat_heavy = DagPrior(
+        count=IntegersRange(16, 16), column_ratio=None, width=LogIntegersRange(1, 4)
+    )
+    nodes = NodePrior(ops=Choices(("concat", "sum"), (1.0, 1.0)))
+    free = [TablePrior(dag=concat_heavy, nodes=nodes).realize(seed) for seed in range(30)]
     assert max(m.dim for scm in free for m in scm.nodes.values() if not m.onehot) > 16
-    capped = [TablePrior(**concat_heavy, node_max_width=16).realize(seed) for seed in range(30)]
+    capped = replace(concat_heavy, max_width=16)
+    capped = [TablePrior(dag=capped, nodes=nodes).realize(seed) for seed in range(30)]
     assert all(m.dim <= 16 for scm in capped for m in scm.nodes.values() if not m.onehot)
     # concat nodes wider than any drawn width remain
     assert any(m.op == "concat" and m.dim > 4 for scm in capped for m in scm.nodes.values())
@@ -391,7 +420,7 @@ def test_table_prior_caps_concat_widths():
 
 def test_missing_blocks_blank_each_column_where_their_indicator_is_highest_at_its_own_rate():
     always = Range(1.0, 1.0)
-    prior = TablePrior(column_missing_share=always, column_missing_structured_share=always)
+    prior = TablePrior(missing=MissingPrior(share=always, structured_share=always))
     sizes, counts, rates, owned = [], set(), [], 0
     for seed in range(20):
         scm = prior.realize(seed)
@@ -465,9 +494,9 @@ def test_fitted_edges_are_trees_grown_on_a_drawn_function():
         def uniform(self, low, high):
             return high
 
-    leaf = _grow(x, y, 3, AtTheTop())  # type: ignore[arg-type]
+    leaf = _grow(x, y, 3, AtTheTop())
     assert (leaf[0] == -1).all() and np.allclose(leaf[2][0], y.mean(0))
-    fitted = TablePrior(edge_families=Choices(("fitted",)))
+    fitted = TablePrior(edges=EdgePrior(families=Choices(("fitted",))))
     constant, columns = 0, 0
     for seed in range(20):
         scm = fitted.realize(seed)
@@ -480,7 +509,7 @@ def test_fitted_edges_are_trees_grown_on_a_drawn_function():
 
 def test_a_prior_needs_a_weighted_family_that_fits_any_widths():
     with pytest.raises(ValueError, match="positive weight"):
-        TablePrior(edge_families=Choices(("linear", "mlp"), (1.0, 0.0)))
+        TablePrior(edges=EdgePrior(families=Choices(("linear", "mlp"), (1.0, 0.0))))
 
 
 def test_a_negated_shaped_range_mirrors_its_shape():
@@ -499,9 +528,13 @@ def test_warping_gives_each_realization_its_own_style():
     choices = Choices(("a", "b", "c"), (1.0, 1.0, 0.0)).warp(rng)
     assert choices.values == ("a", "b", "c") and choices.weights[2] == 0.0
     prior = TablePrior().warp(rng)
-    assert prior.node_count.shape is not None and prior.edge_families.weights is not None
-    assert prior.fourier_frequency_count == TablePrior().fourier_frequency_count
-    cheap = TablePrior(edge_families=Choices(("matrix",)), column_count=IntegersRange(2, 100))
+    assert prior.dag.count.shape is not None and prior.edges.families.weights is not None
+    assert prior.edges.fourier_frequency_count == TablePrior().edges.fourier_frequency_count
+    assert prior.groups == TablePrior().groups, "fixed settings are not warped"
+    cheap = TablePrior(
+        edges=EdgePrior(families=Choices(("matrix",))),
+        columns=ColumnPrior(count=IntegersRange(2, 100)),
+    )
     meta = [np.mean([m.dim for m in cheap.realize(seed).nodes.values()]) for seed in range(300)]
     flat = [
         np.mean(
@@ -523,14 +556,13 @@ def test_warps_nest_so_tables_follow_their_database():
     nested = [(lambda s: s[0] / sum(s))(loose.warp(rng).shape) for _ in range(400)]
     assert np.mean([min(x, 1 - x) < 0.05 for x in nested]) < 0.2, "tables pushed to the ends"
     database = SchemaPrior().warp(rng)
-    assert database.table_prior.edge_families.weights is not None
-    assert database.table_prior.node_count.shape is not None
+    assert database.table_prior.edges.families.weights is not None
+    assert database.table_prior.dag.count.shape is not None
 
 
 SMALL = dict(
-    entity_row_count=IntegersRange(60, 120),
-    activity_row_count=IntegersRange(300, 600),
-    link_level_count=IntegersRange(1, 3),
+    sizes=SizePrior(entity=IntegersRange(60, 120), activity=IntegersRange(300, 600)),
+    links=LinkPrior(level_count=IntegersRange(1, 3)),
 )
 
 
@@ -716,11 +748,12 @@ def test_schema_prior_realizes_databases_that_influence_each_other_both_ways():
 def test_schema_prior_gathers_observed_nodes_along_paths_of_keys():
     prior = SchemaPrior(
         **SMALL,
-        table_count=IntegersRange(5, 7),
-        table_layouts=Choices((ReverseRandomTree(), Layered(3, 0.1))),
-        gather_count=IntegersRange(3, 3),
-        gather_observed_share=Range(1.0, 1.0),
-        gather_path_share=Range(0.7, 0.7),
+        tables=TablesPrior(
+            count=IntegersRange(5, 7), layouts=Choices((ReverseRandomTree(), Layered(3, 0.1)))
+        ),
+        gathers=GatherPrior(
+            count=IntegersRange(3, 3), observed_share=Range(1.0, 1.0), path_share=Range(0.7, 0.7)
+        ),
     )
     lengths, sources, readers = [], [], []
     for seed in range(30):
@@ -770,9 +803,8 @@ def test_schema_prior_gathers_observed_nodes_along_paths_of_keys():
 def test_schema_prior_columns_read_a_term_one_parent_column_records():
     prior = SchemaPrior(
         **SMALL,
-        table_count=IntegersRange(3, 5),
-        readout_share=Range(1.0, 1.0),
-        readout_weight=Range(1.0, 1.0),
+        tables=TablesPrior(count=IntegersRange(3, 5)),
+        readout=ReadoutPrior(share=Range(1.0, 1.0), weight=Range(1.0, 1.0)),
     )
     agree, covered, fresh = [], [], 0
     for seed in range(6):
@@ -828,16 +860,15 @@ def test_schema_prior_columns_read_a_term_one_parent_column_records():
 def test_schema_prior_knobs_switch_cross_table_structure_off():
     quiet = SchemaPrior(
         **SMALL,
-        gather_count=IntegersRange(0, 0),
-        aggregate_share=Range(0.0, 0.0),
-        self_reference_share=Range(0.0, 0.0),
-        fk_nullable_share=Range(0.0, 0.0),
-        fk_duplicate_share=Range(0.0, 0.0),
-        link_affinity_share=Range(0.0, 0.0),
-        link_burst_share=Range(0.0, 0.0),
-        timed_share=Range(0.0, 0.0),
-        bridge_share=Range(0.0, 0.0),
-        readout_share=Range(0.0, 0.0),
+        entities=None,
+        gathers=GatherPrior(count=IntegersRange(0, 0)),
+        self_reference=None,
+        keys=KeyPrior(nullable_share=Range(0.0, 0.0), duplicate_share=Range(0.0, 0.0)),
+        affinity=None,
+        bursts=None,
+        timed=TimedPrior(share=Range(0.0, 0.0), bridge_share=Range(0.0, 0.0)),
+        readout=None,
+        aggregates=None,
     )
     for seed in range(8):
         schema = quiet.realize(seed)
@@ -863,7 +894,9 @@ def test_schema_prior_knobs_switch_cross_table_structure_off():
 
 def test_schema_prior_edge_cases():
     single = SchemaPrior(
-        **SMALL, table_count=IntegersRange(1, 1), self_reference_share=Range(1.0, 1.0)
+        **SMALL,
+        tables=TablesPrior(count=IntegersRange(1, 1)),
+        self_reference=SelfReferencePrior(share=Range(1.0, 1.0)),
     )
     for seed in range(6):
         schema = single.realize(seed)
@@ -872,11 +905,11 @@ def test_schema_prior_edge_cases():
         schema.sample(single.rows(schema, seed), seed=seed)
     tiny = SchemaPrior(
         **SMALL,
-        table_count=IntegersRange(2, 2),
-        table_prior=TablePrior(node_count=IntegersRange(1, 2)),
-        self_reference_share=Range(1.0, 1.0),
-        gather_count=IntegersRange(3, 3),
-        timed_share=Range(0.0, 0.0),
+        tables=TablesPrior(count=IntegersRange(2, 2)),
+        self_reference=SelfReferencePrior(share=Range(1.0, 1.0)),
+        gathers=GatherPrior(count=IntegersRange(3, 3)),
+        timed=TimedPrior(share=Range(0.0, 0.0)),
+        table_prior=TablePrior(dag=DagPrior(count=IntegersRange(1, 2))),
     )
     for seed in range(12):
         schema = tiny.realize(seed)
@@ -889,16 +922,18 @@ def test_schema_prior_edge_cases():
                     assert tail.node != name and not scm.nodes[tail.node].parents
         schema.sample(tiny.rows(schema, seed), seed=seed)
     with pytest.raises(ValueError, match="clusters"):
-        SchemaPrior(entity_row_count=IntegersRange(5, 10), activity_row_count=IntegersRange(5, 10))
+        SchemaPrior(sizes=SizePrior(entity=IntegersRange(5, 10), activity=IntegersRange(5, 10)))
     early = replace(CALENDARS[0], end=CALENDARS[0].end - pd.Timedelta(days=1))
     with pytest.raises(ValueError, match="share their end"):
-        SchemaPrior(table_prior=TablePrior(time_calendars=Choices((CALENDARS[0], early))))
+        SchemaPrior(
+            table_prior=TablePrior(time=TimePrior(calendars=Choices((CALENDARS[0], early))))
+        )
 
 
 def test_binned_columns_feed_their_bins_back_to_the_children():
     seen = 0
     for seed in range(30):
-        scm = TablePrior(column_binned_share=Range(1.0, 1.0)).realize(seed)
+        scm = TablePrior(categories=CategoryPrior(binned_share=Range(1.0, 1.0))).realize(seed)
         frame, latents = scm.sample_with_latents(600, seed=seed)
         for name, node in scm.nodes.items():
             if not name.startswith("f"):
@@ -917,7 +952,7 @@ def test_binned_columns_feed_their_bins_back_to_the_children():
 def test_derived_columns_are_near_copies_and_ratios_of_other_columns():
     copies, same, ratios = [], 0, 0
     for seed in range(60):
-        scm = TablePrior(column_derived_share=Range(0.3, 0.3)).realize(seed)
+        scm = TablePrior(derived=DerivedPrior(share=Range(0.3, 0.3))).realize(seed)
         frame = scm.sample(1000, seed=seed)
         for name, derived in scm.derived.items():
             numerator, denominator = (frame[c] for c in derived.inputs)
@@ -936,14 +971,14 @@ def test_derived_columns_are_near_copies_and_ratios_of_other_columns():
                 copies.append(frame[name].corr(frame[source], method="spearman"))
     assert ratios > 30 and len(copies) > 60 and np.nanmedian(copies) > 0.95
     assert len(copies) / 5 < same < len(copies)
-    off = TablePrior(column_derived_share=Range(0.0, 0.0))
+    off = TablePrior(derived=DerivedPrior(share=Range(0.0, 0.0)))
     assert not any(_derived(n) for s in range(20) for n in off.realize(s).table)
     with pytest.raises(ValueError, match="below 1"):
-        TablePrior(column_derived_share=Range(0.5, 1.0))
+        TablePrior(derived=DerivedPrior(share=Range(0.5, 1.0)))
 
 
 def test_simplex_columns_sum_to_one_and_feed_the_table():
-    prior = TablePrior(column_simplex_share=1.0, column_missing_share=Range(0.5, 0.5))
+    prior = TablePrior(simplex=SimplexPrior(share=1.0), missing=MissingPrior(share=Range(0.5, 0.5)))
     for seed in range(10):
         scm = prior.realize(seed)
         parts = [n for n in scm.columns if n.startswith("part")]
@@ -952,23 +987,23 @@ def test_simplex_columns_sum_to_one_and_feed_the_table():
         frame = scm.sample(300, seed=seed)
         values = frame[parts].to_numpy()
         assert (values >= 0).all() and np.allclose(values.sum(1), 1.0)
-    assert not any(
-        "parts" in TablePrior(column_simplex_share=0.0).realize(s).nodes for s in range(5)
-    )
-    database = SchemaPrior(table_prior=prior, **SMALL)
+    assert not any("parts" in TablePrior(simplex=None).realize(s).nodes for s in range(5))
+    database = SchemaPrior(**SMALL, table_prior=prior)
     schema = database.realize(0)
     frames = schema.sample(database.rows(schema, 0), seed=0)
     composed = [f.filter(regex=r"^part\d+$") for f in frames.values()]
     assert any(c.shape[1] for c in composed)
     assert all(np.allclose(c.sum(1), 1.0) for c in composed if c.shape[1])
     with pytest.raises(ValueError, match="share in"):
-        TablePrior(column_simplex_share=1.5)
+        TablePrior(simplex=SimplexPrior(share=1.5))
     with pytest.raises(ValueError, match="positive"):
         Dirichlet((1.0, 0.0))
 
 
 def test_coded_and_count_columns_record_integers():
-    coded = TablePrior(column_binned_share=Range(1.0, 1.0), column_coded_share=Range(1.0, 1.0))
+    coded = TablePrior(
+        categories=CategoryPrior(binned_share=Range(1.0, 1.0), coded_share=Range(1.0, 1.0))
+    )
     numbered = 0
     for seed in range(20):
         scm = coded.realize(seed)
@@ -981,15 +1016,17 @@ def test_coded_and_count_columns_record_integers():
             assert set(frame[name].dropna()) <= set(map(float, column.categories))
             numbered += 1
     assert numbered > 100
-    plain = TablePrior(column_binned_share=Range(1.0, 1.0), column_coded_share=Range(0.0, 0.0))
+    plain = TablePrior(
+        categories=CategoryPrior(binned_share=Range(1.0, 1.0), coded_share=Range(0.0, 0.0))
+    )
     columns = [c for s in range(10) for c in plain.realize(s).columns.values()]
     assert not any(getattr(c, "numbered", False) for c in columns)
     counts = TablePrior(
-        column_binned_share=Range(0.0, 0.0),
-        column_derived_share=Range(0.0, 0.0),
-        column_marginals=Choices(COUNTS),
-        column_heavy_share=Range(-1.0, 0.0),
-        column_simplex_share=0.0,
+        categories=CategoryPrior(binned_share=Range(0.0, 0.0)),
+        groups=None,
+        derived=DerivedPrior(share=Range(0.0, 0.0)),
+        columns=ColumnPrior(marginals=Choices(COUNTS), heavy_share=Range(-1.0, 0.0)),
+        simplex=None,
     )
     checked = 0
     for seed in range(10):
@@ -1004,7 +1041,7 @@ def test_coded_and_count_columns_record_integers():
 def test_irrelevant_columns_read_unread_roots_across_a_schema():
     correlations = []
     for seed in range(8):
-        scm = TablePrior(column_irrelevant_share=Range(1.0, 1.0)).realize(seed)
+        scm = TablePrior(columns=ColumnPrior(irrelevant_share=Range(1.0, 1.0))).realize(seed)
         observed = [n for n, c in scm.columns.items() if c.kind != "key" and n not in GROUPS]
         assert all(not scm.columns[n].node.parents for n in observed)
         assert not any(n in node.parents for node in scm.nodes.values() for n in observed)
@@ -1012,7 +1049,9 @@ def test_irrelevant_columns_read_unread_roots_across_a_schema():
         ranks = frame.rank().corr().to_numpy()
         correlations += list(np.abs(ranks[np.triu_indices(len(observed), 1)]))
     assert np.nanmean(correlations) < 0.05
-    some = SchemaPrior(table_prior=TablePrior(column_irrelevant_share=Range(0.5, 0.5)))
+    some = SchemaPrior(
+        table_prior=TablePrior(columns=ColumnPrior(irrelevant_share=Range(0.5, 0.5)))
+    )
     for seed in range(4):
         schema = some.realize(seed)
         assert any(
@@ -1022,7 +1061,7 @@ def test_irrelevant_columns_read_unread_roots_across_a_schema():
             if c.kind != "key"
         )
         schema.sample(some.rows(schema, seed), seed=seed)
-    none = TablePrior(column_irrelevant_share=Range(0.0, 0.0))
+    none = TablePrior(columns=ColumnPrior(irrelevant_share=Range(0.0, 0.0)))
     for seed in range(10):
         scm = none.realize(seed, time=True)
         assert all(
@@ -1041,7 +1080,7 @@ def point_masses(scm):
 
 def test_point_mass_columns_hold_their_drawn_share_at_zero():
     zeros, weights, without = [], [], 0
-    prior = TablePrior(column_missing_share=Range(-1.0, -1.0))
+    prior = TablePrior(missing=None)
     for seed in range(60):
         scm = prior.realize(seed)
         spikes = point_masses(scm)
@@ -1054,7 +1093,7 @@ def test_point_mass_columns_hold_their_drawn_share_at_zero():
     assert len(zeros) > 100 and without > 3
     assert 0.2 <= min(weights) and max(weights) <= 0.95
     assert abs(np.median(gaps)) < 0.01 and gaps.min() > -0.05
-    off = TablePrior(column_point_mass_share=Range(0.0, 0.0))
+    off = TablePrior(columns=ColumnPrior(point_mass_share=Range(0.0, 0.0)))
     assert not any(point_masses(off.realize(seed)) for seed in range(30))
 
 
@@ -1073,13 +1112,14 @@ def heavy_marginals(scm):
 def test_very_heavy_tails_are_an_event_of_some_tables():
     drawn = [heavy_marginals(TablePrior().realize(seed)) for seed in range(60)]
     assert 10 < sum(any(h) for h in drawn) < 45
-    off = TablePrior(column_heavy_share=Range(-1.0, 0.0))
+    off = TablePrior(columns=ColumnPrior(heavy_share=Range(-1.0, 0.0)))
     assert not any(any(heavy_marginals(off.realize(seed))) for seed in range(30))
     every = TablePrior(
-        column_heavy_share=Range(1.0, 1.0),
-        column_binned_share=Range(-1.0, -1.0),
-        column_derived_share=Range(-1.0, -1.0),
-        column_simplex_share=0.0,
+        columns=ColumnPrior(heavy_share=Range(1.0, 1.0)),
+        categories=CategoryPrior(binned_share=Range(-1.0, -1.0)),
+        groups=None,
+        derived=DerivedPrior(share=Range(-1.0, -1.0)),
+        simplex=None,
     )
     kurtosis = []
     for seed in range(5):
@@ -1132,10 +1172,9 @@ def test_sparse_tables_coarse_high_cardinality_and_rare_event_columns_appear():
     seen = scm.sample(2000, seed=0)[sparse_names].notna()
     assert seen.mean().max() <= 0.1 and (seen.eq(seen.iloc[:, 0], axis=0)).all().all()
     coarse_only = TablePrior(
-        column_marginals=Choices((Grid(3),)),
-        column_heavy_share=Range(-1.0, 0.0),
-        column_coded_share=Range(0, 0),
-        column_derived_share=Range(0, 0),
+        columns=ColumnPrior(marginals=Choices((Grid(3),)), heavy_share=Range(-1.0, 0.0)),
+        categories=CategoryPrior(coded_share=Range(0, 0)),
+        derived=DerivedPrior(share=Range(0, 0)),
     )
     frame = coarse_only.realize(0).sample(300, seed=0)
     numeric = frame.select_dtypes("number").drop(columns="id")
@@ -1186,6 +1225,19 @@ def test_grouped_tables_shift_and_scale_nodes_by_the_nested_groups_their_columns
             assert (within == 1).all()
         assert frame["group"].nunique() > 1
     assert 5 < grouped < 40 and 0 < nested < grouped and sloped == related > grouped / 2
+    unbinned = TablePrior(
+        categories=CategoryPrior(binned_share=Range(-1.0, -1.0)), groups=GroupPrior(share=1.0)
+    )
+    assert all("group" in unbinned.realize(seed).columns for seed in range(5))
+    ungrouped = TablePrior(groups=None)
+    assert not any("group" in ungrouped.realize(seed).columns for seed in range(20))
+    for share in (-0.1, 1.5):
+        with pytest.raises(ValueError, match="share is a share"):
+            TablePrior(groups=GroupPrior(share=share))
+    with pytest.raises(ValueError, match="drift is a DriftPrior or None"):
+        TablePrior(time=TimePrior(drift=0))
+    with pytest.raises(ValueError, match="time is a TimePrior"):
+        TablePrior(time=None)
 
 
 def test_event_tables_drift_along_a_clock_of_their_rows():
@@ -1204,8 +1256,10 @@ def test_event_tables_drift_along_a_clock_of_their_rows():
             reader = name[1:].rsplit("_", 1)[0]
             assert ReadEdge(name, dim=edge.dim) in scm.nodes[reader].edges
     assert drifting >= 15
-    static = TablePrior(root_series_share=Range(0.0, 0.0))
+    static = TablePrior(time=TimePrior(drift=None))
     assert not any("clock" in static.realize(seed, time=True).nodes for seed in range(20))
+    unseries = TablePrior(time=TimePrior(series=SeriesPrior(share=Range(0.0, 0.0))))
+    assert all("clock" in unseries.realize(seed, time=True).nodes for seed in range(5))
     assert not any("clock" in TablePrior().realize(seed).nodes for seed in range(20))
 
 
@@ -1247,7 +1301,7 @@ def test_event_tables_are_seasonal_in_the_calendar_time_of_their_rows():
             calendar = timed and not scm.nodes["time"].edges and len(scm.nodes) > 1
             assert bool(seasons) == calendar
             assert all(e.parent == scm.time_column for e in seasons)
-    static = TablePrior(root_series_share=Range(0.0, 0.0))
+    static = TablePrior(time=TimePrior(seasons=None))
     for seed in range(20):
         for prior, time in ((static, True), (TablePrior(), False)):
             nodes = prior.realize(seed, time=time).nodes.values()
@@ -1267,7 +1321,8 @@ def test_noise_spreads_follow_a_parent_or_the_level_of_a_time_series():
                 assert node.spread is None or node.spread.parent in read
     assert 0.5 < spread / numeric < 0.9
     rng = np.random.default_rng(0)
-    spreads = np.array([TablePrior().warp(rng).series(rng).spread for _ in range(300)])
+    prior = TablePrior().warp(rng)
+    spreads = np.array([prior.series(prior.time.series, rng).spread for _ in range(300)])
     assert 0.5 < np.mean(spreads != 0.0) < 0.9 and np.mean(spreads < 0.0) < np.mean(spreads > 0.0)
     spreads = 0
     for seed in range(3):

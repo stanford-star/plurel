@@ -8,21 +8,21 @@ if not __debug__:
     raise SystemExit("the checks are assert statements, which python -O drops: run without -O")
 
 from plurel import IntegersRange, SchemaPrior, TablePrior
+from plurel.prior import ColumnPrior, DagPrior, LinkPrior, SizePrior, TablesPrior
 
-table_prior = TablePrior(node_count=IntegersRange(4, 6), column_count=IntegersRange(3, 4))
+table_prior = TablePrior(
+    dag=DagPrior(count=IntegersRange(4, 6)), columns=ColumnPrior(count=IntegersRange(3, 4))
+)
 table = table_prior.realize(seed=1)
 frame = table.sample(100, seed=10)
 assert len(frame) == 100
 assert frame.equals(table.sample(100, seed=10))
 
 schema_prior = SchemaPrior(
-    table_count=IntegersRange(2, 3),
+    tables=TablesPrior(count=IntegersRange(2, 3)),
+    sizes=SizePrior(entity=IntegersRange(20, 30), activity=IntegersRange(50, 80)),
+    links=LinkPrior(level_count=IntegersRange(1, 2), cluster_count=IntegersRange(1, 2)),
     table_prior=table_prior,
-    entity_row_count=IntegersRange(20, 30),
-    activity_row_count=IntegersRange(50, 80),
-    # Small tables need small link cluster counts as well as small row counts.
-    link_level_count=IntegersRange(1, 2),
-    link_cluster_count=IntegersRange(1, 2),
 )
 schema = schema_prior.realize(seed=1)
 rows = schema_prior.rows(schema, seed=2)
