@@ -332,6 +332,31 @@ def test_every_link_points_each_row_only_at_parents_created_by_its_time():
         TreeLink().sample(400, 400, rng, Gate.every(400, 400))
 
 
+def test_a_lived_gate_picks_what_a_scan_of_every_parent_picks(monkeypatch):
+    rng = np.random.default_rng(3)
+    created = np.r_[-1e6, rng.uniform(-5e5, 1e6, 299)]
+    ended = created + rng.lognormal(np.log(5e3), 1.0, 300)
+    life, k = ended - created, rng.integers(0, 40, 300)
+    edges = np.r_[created, ended, ended + k * life, ended + RETURN_SPANS * life][::3]
+    times = np.r_[rng.uniform(0.0, 1e6, 1600), edges, edges[:100]]
+    gate = Gate.created(times, created, ended, rng.random((300, RETURN_SPANS)) < 0.002)
+    rows = rng.permutation(len(times))[:1500]
+    draws = rng.random(1500)
+    every = np.arange(300)[None, :]
+    for weights in (rng.pareto(1.5, 300), rng.random((1500, 300))):
+        held = weights[..., gate.born] * gate.admits(rows[:, None], every)
+        drawn = (np.cumsum(held, 1) <= (draws * held.sum(1))[:, None]).sum(1)
+        scanned = np.where(held.sum(1) > 0, gate.born[np.minimum(drawn, 299)], -1)
+        for cells in (2**22, 300, 1):
+            monkeypatch.setattr(links, "AFFINITY_CELLS", cells)
+            assert np.array_equal(gate.pick(weights, draws, rows), scanned), cells
+            sizes = [(len(part), len(ranks)) for part, ranks in gate.windows(rows)]
+            assert all(n == 1 or n * r <= cells for n, r in sizes), cells
+    assert (scanned < 0).any() and (scanned >= 0).mean() > 0.5
+    with pytest.raises(ValueError, match="finite"):
+        gate.pick(np.r_[np.nan, np.ones(299)], draws, rows)
+
+
 def test_every_link_points_after_a_parents_end_only_in_spans_it_is_back():
     rng = np.random.default_rng(0)
     times = np.sort(rng.uniform(0.0, 1e6, 3000))

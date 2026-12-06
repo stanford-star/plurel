@@ -1,4 +1,7 @@
+from bisect import bisect_right
+from collections.abc import Iterator
 from dataclasses import dataclass
+from functools import cached_property
 from typing import Protocol, runtime_checkable
 
 import numpy as np
@@ -95,11 +98,6 @@ class Gate:
         life = (ended - created)[born]
         return cls(born, open, times, ended[born], life, back[born])
 
-    def alive(self, rows: slice | np.ndarray) -> np.ndarray:
-        """Per row of `rows` and parent in creation order, whether it is open to the row."""
-        rows = np.arange(len(self.open))[rows]
-        return self.admits(rows[:, None], np.arange(len(self.born))[None, :])
-
     def admits(self, rows: np.ndarray, ranks: np.ndarray) -> np.ndarray:
         """Whether each parent, by its place in creation order, is open to the row beside it,
         the two broadcast together."""
@@ -119,16 +117,20 @@ class Gate:
 
     def pick(self, weights: np.ndarray, draws: np.ndarray, rows: slice | np.ndarray) -> np.ndarray:
         """The parents of `rows`, drawn by `weights`, one vector or one per row, among the open."""
+        if not np.isfinite(weights).all():
+            raise ValueError("weights must be finite")
         if self.ended is not None:
             rows = np.arange(len(self.open))[rows]
             out = np.empty(len(rows), dtype=np.int64)
-            chunk = max(1, AFFINITY_CELLS // max(1, len(self.born)))
-            for start in range(0, len(rows), chunk):
-                part = slice(start, start + chunk)
-                held = weights[..., self.born] if weights.ndim == 1 else weights[part][:, self.born]
-                cdf = np.cumsum(held * self.alive(rows[part]), axis=-1)
+            for part, ranks in self.windows(rows):
+                if not len(ranks):
+                    out[part] = -1
+                    continue
+                parents = self.born[ranks]
+                held = weights[parents] if weights.ndim == 1 else weights[np.ix_(part, parents)]
+                cdf = np.cumsum(held * self.admits(rows[part][:, None], ranks[None, :]), axis=-1)
                 drawn = _drawn(cdf, draws[part])
-                out[part] = np.where(drawn < 0, -1, self.born[drawn])
+                out[part] = np.where(drawn < 0, -1, parents[np.maximum(drawn, 0)])
             return out
         cdf = np.cumsum(weights[..., self.born], axis=-1)
         last = self.open[rows] - 1
@@ -142,6 +144,51 @@ class Gate:
         if cdf.ndim == 1:
             return self.born[np.searchsorted(cdf, target, side="right")]
         return self.born[(cdf <= target[:, None]).sum(1)]
+
+    def windows(self, rows: np.ndarray) -> Iterator[tuple[np.ndarray, np.ndarray]]:
+        """Runs of `rows`, as positions in `rows`, in time order, each with the creation ranks,
+        ascending, of every parent open to some row of it, a run's rows times its spans held to
+        `AFFINITY_CELLS` but for single rows."""
+        order = np.argsort(self.times[rows], kind="stable")
+        times = self.times[rows][order]
+        starts, stops, ranks = self.spans
+        reaches = np.searchsorted(starts, times, side="right")
+        active, added, begin = np.empty(0, dtype=np.int64), 0, 0
+        while begin < len(order):
+            active = active[stops[active] > times[begin]]
+            base = len(active) - added
+            size = bisect_right(
+                range(1, len(order) - begin + 1),
+                AFFINITY_CELLS,
+                key=lambda k: k * (base + max(added, reaches[begin + k - 1])),
+            )
+            end = begin + max(1, size)
+            reach = max(added, reaches[end - 1])
+            active = np.r_[active, np.arange(added, reach)]
+            active, added = active[stops[active] > times[begin]], reach
+            yield order[begin:end], np.unique(ranks[active])
+            begin = end
+
+    @cached_property
+    def spans(self) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+        """Each parent's runs of open time up to the last row's time, its life and the return
+        spans it is back in after it, widened by a hair and sorted by start: starts, stops and
+        creation ranks."""
+        n, spans = self.back.shape
+        last = self.times.max(initial=-np.inf)
+        reach = np.clip(np.floor((last - self.ended) / self.life) + 1, 0, spans)
+        held = np.zeros((n, spans + 3), dtype=bool)
+        held[:, 1] = True
+        held[:, 2:-1] = self.back & (np.arange(spans) < reach[:, None])
+        edges = np.diff(held.view(np.int8), axis=1)
+        parent, first = np.nonzero(edges == 1)
+        close = np.nonzero(edges == -1)[1] - 1
+        life, ended = self.life[parent], self.ended[parent]
+        starts = np.where(first == 0, ended - life, ended + (first - 1) * life)
+        stops = ended + close * life
+        hair = 1e-6 * life + 1e-12 * np.abs(stops)
+        order = np.argsort(starts - hair, kind="stable")
+        return (starts - hair)[order], (stops + hair)[order], parent[order]
 
 
 def _drawn(cdf: np.ndarray, draws: np.ndarray) -> np.ndarray:
