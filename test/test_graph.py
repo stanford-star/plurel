@@ -45,6 +45,7 @@ SCORES = (
     MatrixEdge("y", np.array([[0.0, 0.0, 2.0]])),
 )
 PARAMS = np.random.default_rng(0)
+SINGLE = {"rtol": 1e-5, "atol": 1e-5}
 MLP = MLPEdge("h", (PARAMS.standard_normal((3, 4)), PARAMS.standard_normal((4, 2))))
 TREE = TreeEdge(
     "h", np.array([[0, 2], [1, 1]]), np.zeros((2, 2)), PARAMS.standard_normal((2, 4, 2))
@@ -201,11 +202,11 @@ def test_nearest_edge_one_hot_encodes_the_closest_center(latents):
 def test_mlp_edge_places_activations_between_layers(latents):
     h = latents["h"]
     w1, w2 = MLP.weights
-    np.testing.assert_allclose(MLP.apply(h), h @ w1 @ w2)
+    np.testing.assert_allclose(MLP.apply(h), h @ w1 @ w2, **SINGLE)
     hidden = MLPEdge("h", (w1, w2), activations=("identity", "tanh", "identity"))
-    np.testing.assert_allclose(hidden.apply(h), np.tanh(h @ w1) @ w2)
+    np.testing.assert_allclose(hidden.apply(h), np.tanh(h @ w1) @ w2, **SINGLE)
     first = MLPEdge("h", (w1,), activations=("tanh", "identity"))
-    np.testing.assert_allclose(first.apply(h), np.tanh(h) @ w1)
+    np.testing.assert_allclose(first.apply(h), np.tanh(h) @ w1, **SINGLE)
     with pytest.raises(ValueError):
         MLPEdge("h", (w1,), activations=("tanh",))
 
@@ -246,10 +247,18 @@ def test_tree_edge_averages_oblivious_tree_leaves(latents):
     np.testing.assert_allclose(scaled.apply(h * 0.01 + 5.0), scaled.apply(h))
 
 
-def test_fourier_and_quadratic_edges_match_their_formulas(latents):
+def test_fourier_and_quadratic_edges_match_their_formulas(latents, monkeypatch):
     h = latents["h"]
     features = np.cos(h @ FOURIER.frequencies + FOURIER.phases)
-    np.testing.assert_allclose(FOURIER.apply(h), features @ FOURIER.weights)
+    np.testing.assert_allclose(FOURIER.apply(h), features @ FOURIER.weights, **SINGLE)
+    clock = FourierEdge("t", np.array([[2.0 * np.pi / 3600.0]]), np.zeros(1), np.ones((1, 1)))
+    seconds = np.linspace(1.7e9, 1.8e9, 1000)[:, None]
+    np.testing.assert_allclose(
+        clock.apply(seconds), np.cos(clock.frequencies[0, 0] * seconds), atol=1e-5
+    )
+    monkeypatch.setattr(graph, "CHUNK_CELLS", 7 * len(FOURIER.phases))
+    np.testing.assert_allclose(FOURIER.apply(h), features @ FOURIER.weights, **SINGLE)
+    monkeypatch.undo()
     ones = np.concatenate([h, np.ones((N, 1))], axis=1)
     expected = np.stack([np.einsum("ni,ij,nj->n", ones, a, ones) for a in QUADRATIC.tensor], axis=1)
     np.testing.assert_allclose(QUADRATIC.apply(h), expected)
@@ -354,15 +363,23 @@ def test_cluster_product_and_p_norm_nearest_edges_match_their_formulas(latents, 
     expected = np.exp(logits - logits.max(1, keepdims=True))
     expected = expected / expected.sum(1, keepdims=True) @ mix
     np.testing.assert_allclose(
-        SoftClusterEdge("h", centers, scales, mix, p=1.0, q=1.5).apply(h), expected
+        SoftClusterEdge("h", centers, scales, mix, p=1.0, q=1.5).apply(h), expected, **SINGLE
     )
+    squared = ((h[:, None] - centers[None]) ** 2).sum(-1)
+    np.testing.assert_allclose(graph.minkowski(h, centers, 2.0), squared, atol=1e-12)
     product = ProductEdge("h", FOURIER, MatrixEdge("h", rng.normal(size=(3, FOURIER.dim))))
     np.testing.assert_allclose(product.apply(h), FOURIER.apply(h) * product.second.apply(h))
     values = rng.normal(size=(4, 2))
     nearest = NearestEdge("h", centers, values, p=0.7)
     index = (np.abs(h[:, None] - centers[None]) ** 0.7).sum(-1).argmin(1)
     np.testing.assert_allclose(nearest.apply(h), values[index])
-    monkeypatch.setattr(graph, "DISTANCE_CELLS", 7 * centers.size)
+    offset = 1e6 + rng.normal(size=(2000, 3))
+    for p in (0.7, 1.0, 2.0, 3.5):
+        for x, c in ((h, centers), (offset, centers + 1e6)):
+            closest = (np.abs(x[:, None] - c[None]) ** p).sum(-1).argmin(1)
+            agree = (NearestEdge("h", c, values, p=p).apply(x) == values[closest]).all(1)
+            assert agree.mean() > 0.999, (p, agree.mean())
+    monkeypatch.setattr(graph, "CHUNK_CELLS", 7 * centers.size)
     np.testing.assert_allclose(nearest.apply(h), values[index])
     np.testing.assert_allclose(
         NearestEdge("h", centers).apply(h),

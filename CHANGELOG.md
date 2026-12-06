@@ -9,6 +9,11 @@ here.
 
 PluRel v2 is under active development toward a v2-alpha release.
 
+- **Moves draws**: Fourier edges, MLP edges after their first layer and Minkowski distances
+  other than p = 2 compute in single precision, from the centers' mean and with angles wrapped
+  to a turn first, so a custom activation of an MLP's hidden layers receives float32 values; a
+  nearest edge with p of at least 1 finds its center with a k-d tree. Tall tables generate
+  several times faster.
 - **Breaking**, **moves draws**: `TablePrior` and `SchemaPrior` group their settings by mechanism
   into nested frozen settings from `plurel.prior`, and an optional mechanism is off when None.
   `TablePrior` holds `dag`, `nodes` (with `spread`), `edges`, `columns`, `categories`, `missing`

@@ -1,9 +1,10 @@
-from collections.abc import Callable, Hashable, Mapping
+from collections.abc import Callable, Hashable, Iterator, Mapping
 from dataclasses import dataclass, field, replace
 from functools import reduce
 
 import numpy as np
 from scipy.signal import lfilter
+from scipy.spatial import cKDTree
 from scipy.special import ndtri
 from scipy.stats import rankdata
 
@@ -38,7 +39,8 @@ TRANSFORM_NAMES = tuple(TRANSFORMS)
 ROWWISE = ("softmax", "argmax", "rank")
 
 QUADRATIC_CHUNK = 65536  # rows a quadratic edge expands at once: its product is features^2 wide
-DISTANCE_CELLS = 2**22
+CHUNK_CELLS = 2**22
+TURN = 2.0 * np.pi
 COMPOUND_SPAN = 2.5  # the compounding sum is clipped here, so the product stays within decades
 
 REDUCTIONS: dict[str, Callable[[list[np.ndarray]], np.ndarray]] = {
@@ -76,13 +78,36 @@ class Power:
         return np.sign(clipped) * (np.abs(clipped) / 3.0) ** self.exponent
 
 
+def _chunks(n: int, width: int) -> Iterator[slice]:
+    """Slices of `n` rows, each about `CHUNK_CELLS` cells when a row is `width` wide."""
+    step = max(1, CHUNK_CELLS // max(1, width))
+    return (slice(start, start + step) for start in range(0, n, step))
+
+
+def _single(a: np.ndarray) -> np.ndarray:
+    return np.asarray(a, dtype=np.float32)
+
+
+def _product(a: np.ndarray, b: np.ndarray) -> np.ndarray:
+    """a @ b in single precision, ignoring floating-point flags."""
+    with np.errstate(all="ignore"):
+        return _single(a) @ _single(b)
+
+
 def minkowski(x: np.ndarray, centers: np.ndarray, p: float) -> np.ndarray:
-    """Sum over features of |x - center|^p for every row and center, rows taken in chunks."""
+    """Sum over features of |x - center|^p for every row and center, measured from the centers'
+    mean; single precision unless p is 2."""
+    middle = centers.mean(0)
+    centers = centers - middle
+    if p == 2.0:
+        x = x - middle
+        squared = (x**2).sum(1)[:, None] + (centers**2).sum(1) - 2.0 * x @ centers.T
+        return np.maximum(squared, 0.0)
+    centers, power = _single(centers), np.float32(p)
     out = np.empty((len(x), len(centers)))
-    chunk = max(1, DISTANCE_CELLS // max(1, centers.size))
-    for start in range(0, len(x), chunk):
-        rows = x[start : start + chunk]
-        out[start : start + chunk] = (np.abs(rows[:, None] - centers[None]) ** p).sum(-1)
+    for rows in _chunks(len(x), centers.size):
+        gaps = np.abs(_single(x[rows] - middle)[:, None] - centers[None])
+        out[rows] = np.power(gaps, power, out=gaps).sum(-1)
     return out
 
 
@@ -244,11 +269,10 @@ class NearestEdge(Edge):
         return len(self.centers) if self.values is None else self.values.shape[1]
 
     def apply(self, x: np.ndarray) -> np.ndarray:
-        if self.p == 2.0:
-            distances = (self.centers**2).sum(1) - 2.0 * x @ self.centers.T
+        if 1.0 <= self.p != 2.0:
+            nearest = cKDTree(self.centers).query(x, p=self.p)[1]
         else:
-            distances = minkowski(x, self.centers, self.p)
-        nearest = distances.argmin(1)
+            nearest = minkowski(x, self.centers, self.p).argmin(1)
         return np.eye(len(self.centers))[nearest] if self.values is None else self.values[nearest]
 
 
@@ -367,9 +391,12 @@ class MLPEdge(Edge):
         activations = self.activations or ("identity",) * (depth + 1)
         biases = self.biases or (0.0,) * depth
         h = apply_transform(activations[0], x)
-        for weight, bias, activation in zip(self.weights, biases, activations[1:]):
-            h = apply_transform(activation, h @ weight + bias)
-        return h
+        for layer, (weight, bias, activation) in enumerate(
+            zip(self.weights, biases, activations[1:])
+        ):
+            mixed = h @ weight + bias if layer == 0 else _product(h, weight) + _single(bias)
+            h = apply_transform(activation, _single(mixed))
+        return np.asarray(h, dtype=np.float64)
 
 
 @dataclass(frozen=True)
@@ -392,12 +419,14 @@ class TreeEdge(Edge):
 
     def apply(self, x: np.ndarray) -> np.ndarray:
         x = standardize(x) if self.standardize else x
-        trees, depth = self.split_dims.shape
+        used, dims = np.unique(self.split_dims, return_inverse=True)
+        x, dims = np.asfortranarray(x[:, used]), dims.reshape(self.split_dims.shape)
+        trees, depth = dims.shape
         out = np.zeros((len(x), self.dim))
         for tree in range(trees):
             index = np.zeros(len(x), dtype=np.int64)
             for level in range(depth):
-                split = x[:, self.split_dims[tree, level]] > self.split_points[tree, level]
+                split = x[:, dims[tree, level]] > self.split_points[tree, level]
                 index |= split << level
             out += self.leaves[tree].take(index, axis=0)
         out /= trees
@@ -468,7 +497,12 @@ class FourierEdge(Edge):
         return self.weights.shape[1]
 
     def apply(self, x: np.ndarray) -> np.ndarray:
-        return np.cos(x @ self.frequencies + self.phases) @ self.weights
+        out = np.empty((len(x), self.dim))
+        for rows in _chunks(len(x), len(self.phases)):
+            angles = x[rows] @ self.frequencies + self.phases
+            angles -= TURN * np.rint(angles / TURN)
+            out[rows] = _product(np.cos(_single(angles)), self.weights)
+        return out
 
 
 @dataclass(frozen=True)
