@@ -122,13 +122,16 @@ class Gate:
         if self.ended is not None:
             rows = np.arange(len(self.open))[rows]
             out = np.empty(len(rows), dtype=np.int64)
-            for part, ranks in self.windows(rows):
+            for part, ranks, whole in self.windows(rows):
                 if not len(ranks):
                     out[part] = -1
                     continue
                 parents = self.born[ranks]
                 held = weights[parents] if weights.ndim == 1 else weights[np.ix_(part, parents)]
-                cdf = np.cumsum(held * self.admits(rows[part][:, None], ranks[None, :]), axis=-1)
+                admitted = np.ones((len(part), len(ranks)), dtype=bool)
+                some = ~whole
+                admitted[:, some] = self.admits(rows[part][:, None], ranks[some][None, :])
+                cdf = np.cumsum(held * admitted, axis=-1)
                 drawn = _drawn(cdf, draws[part])
                 out[part] = np.where(drawn < 0, -1, parents[np.maximum(drawn, 0)])
             return out
@@ -145,13 +148,13 @@ class Gate:
             return self.born[np.searchsorted(cdf, target, side="right")]
         return self.born[(cdf <= target[:, None]).sum(1)]
 
-    def windows(self, rows: np.ndarray) -> Iterator[tuple[np.ndarray, np.ndarray]]:
+    def windows(self, rows: np.ndarray) -> Iterator[tuple[np.ndarray, np.ndarray, np.ndarray]]:
         """Runs of `rows`, as positions in `rows`, in time order, each with the creation ranks,
-        ascending, of every parent open to some row of it, a run's rows times its spans held to
-        `AFFINITY_CELLS` but for single rows."""
+        ascending, of every parent open to some row of it and whether it is open to all of them,
+        a run's rows times its spans held to `AFFINITY_CELLS` but for single rows."""
         order = np.argsort(self.times[rows], kind="stable")
         times = self.times[rows][order]
-        starts, stops, ranks = self.spans
+        starts, stops, ranks, hairs = self.spans
         reaches = np.searchsorted(starts, times, side="right")
         active, added, begin = np.empty(0, dtype=np.int64), 0, 0
         while begin < len(order):
@@ -166,14 +169,20 @@ class Gate:
             reach = max(added, reaches[end - 1])
             active = np.r_[active, np.arange(added, reach)]
             active, added = active[stops[active] > times[begin]], reach
-            yield order[begin:end], np.unique(ranks[active])
+            inside = starts[active] + 2.0 * hairs[active] <= times[begin]
+            inside &= stops[active] - 2.0 * hairs[active] > times[end - 1]
+            sort = np.argsort(ranks[active], kind="stable")
+            held, inside = ranks[active][sort], inside[sort]
+            first = np.flatnonzero(np.diff(held, prepend=-1))
+            whole = np.logical_or.reduceat(inside, first) if len(first) else inside
+            yield order[begin:end], held[first], whole
             begin = end
 
     @cached_property
-    def spans(self) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    def spans(self) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
         """Each parent's runs of open time up to the last row's time, its life and the return
-        spans it is back in after it, widened by a hair and sorted by start: starts, stops and
-        creation ranks."""
+        spans it is back in after it, widened by a hair and sorted by start: starts, stops,
+        creation ranks and hairs."""
         n, spans = self.back.shape
         last = self.times.max(initial=-np.inf)
         reach = np.clip(np.floor((last - self.ended) / self.life) + 1, 0, spans)
@@ -188,7 +197,7 @@ class Gate:
         stops = ended + close * life
         hair = 1e-6 * life + 1e-12 * np.abs(stops)
         order = np.argsort(starts - hair, kind="stable")
-        return (starts - hair)[order], (stops + hair)[order], parent[order]
+        return (starts - hair)[order], (stops + hair)[order], parent[order], hair[order]
 
 
 def _drawn(cdf: np.ndarray, draws: np.ndarray) -> np.ndarray:

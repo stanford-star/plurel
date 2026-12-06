@@ -350,9 +350,11 @@ def test_a_lived_gate_picks_what_a_scan_of_every_parent_picks(monkeypatch):
         for cells in (2**22, 300, 1):
             monkeypatch.setattr(links, "AFFINITY_CELLS", cells)
             assert np.array_equal(gate.pick(weights, draws, rows), scanned), cells
-            sizes = [(len(part), len(ranks)) for part, ranks in gate.windows(rows)]
-            assert all(n == 1 or n * r <= cells for n, r in sizes), cells
+            for part, ranks, whole in gate.windows(rows):
+                assert len(part) == 1 or len(part) * len(ranks) <= cells, cells
+                assert gate.admits(rows[part][:, None], ranks[whole][None, :]).all()
     assert (scanned < 0).any() and (scanned >= 0).mean() > 0.5
+    assert any(whole.any() for _, _, whole in gate.windows(rows))
     with pytest.raises(ValueError, match="finite"):
         gate.pick(np.r_[np.nan, np.ones(299)], draws, rows)
 
